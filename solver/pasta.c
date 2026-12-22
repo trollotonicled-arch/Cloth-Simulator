@@ -17,8 +17,8 @@ static int16_t NCO[MAXPN][NCOLL]; static uint8_t NCN[MAXPN];     // solids close
 static int nPN, nKin;                                            // driven nodes come first
 static int32_t PPA[MAXNPAIR], PPB[MAXNPAIR]; static int8_t PPD[MAXNPAIR]; static uint8_t PPF[MAXNPAIR]; static int nPP;      // two links, and the side on which the first crosses the second
 static int32_t PHS[PHASHN + 2], PHO[MAXPN], PHC[MAXPN];
-static float NSET[8] = {1, 1, 8e-3f, 0.0009f, 0.00135f, 1, 1};      // speed of cooking, fragile, link length, dry radius, cooked radius, friction, 1 while nothing pulls at it
-static int ngN; static int16_t NG[96]; static vec3 NGO[96], ngT;  // strands between the fingers
+static float NSET[8] = {1, 1, 8e-3f, 0.0009f, 0.00135f, 1, 1, 3e-9f};      // speed of cooking, fragile, link length, dry radius, cooked radius, friction, 1 while nothing pulls at it
+static int ngN; static int16_t NG[256]; static vec3 NGO[256], ngT;  // strands between the fingers
 static float NTC[MAXPN];                                         // 1 where a node rests on something
 static int nSnap; static uint8_t NRN[MAXPN + 32];                 // whole links in a row up to a node
 
@@ -51,6 +51,9 @@ EXPORT(pastaJump) void pastaJump(void) { for (int i = 0; i < nKin; i++) { NK0[i]
 EXPORT(pastaGrab) int pastaGrab(float x, float y, float z, float r) {
   ngN = 0; ngT = v3(x, y, z); for (int i = nKin; i < nPN && ngN < 96; i++) { vec3 d = sub3(NP[i], ngT); if (d3(d, d) < r * r) { NGO[ngN] = d; NG[ngN++] = i; } } return ngN;
 }
+EXPORT(ptrNG) void *ptrNG(void) { return NG; }
+EXPORT(ptrNGO) void *ptrNGO(void) { return NGO; }
+EXPORT(pastaHold) void pastaHold(int n) { ngN = n > 256 ? 256 : n; }
 EXPORT(pastaDrag) void pastaDrag(float x, float y, float z) { ngT = v3(x, y, z); }
 EXPORT(pastaDrop) void pastaDrop(void) { ngN = 0; }
 
@@ -134,6 +137,8 @@ static APART void pastaWater(float dt) {
     if (mix) { float a = f_min(dt * 3, 1) * f_min(want / (C[3] + 0.02f), 1); C[4] += (K.x * in - C[4]) * a; C[5] += (K.y * in - C[5]) * a; C[6] += (K.z * in - C[6]) * a; C[7] += (K.w * in - C[7]) * a; }
     if (C[1] > 70 && C[0] < 1) { C[0] = f_min(1, C[0] + dt * NSET[0] * (C[1] - 70) / 30 / 540); }      // nine minutes at the boil
   }
+  // a noodle's own friction: neighbours along the strand cannot shake against each other
+  float f = f_min(dt * 160, 0.45f); for (int i = nKin + 1; i + 1 < nPN; i++) { if (NC[i][2] < 0.3f || NL[i - 1] <= 0 || NL[i] <= 0) continue; vec3 m = mul3(add3(NV[i - 1], NV[i + 1]), 0.5f); NV[i] = add3(NV[i], mul3(sub3(m, NV[i]), f)); }
 }
 
 static APART void pastaPredict(float h, float s1) {
@@ -154,7 +159,7 @@ INLINE void pastaLink(int i) {
 }
 
 static APART void pastaPairs(int last, int look) {      // pairs clearly apart in the first short step sit out the other two
-  float mu = 0.13f * NSET[5];
+  float mu = 0.10f * NSET[5], tack = NSET[7];
   for (int q = 0; q < nPP; q++) {
     if (!look && PPF[q]) continue; int i = PPA[q], j = PPB[q]; if (!(NL[i] > 0) || !(NL[j] > 0)) continue;
     float s, t; vec3 d = linkGap(i, j, &s, &t); float R = NR[i] + (NR[i + 1] - NR[i]) * s + NR[j] + (NR[j + 1] - NR[j]) * t, l2 = d3(d, d); if (look) PPF[q] = l2 > (R + 0.0005f) * (R + 0.0005f); if (l2 >= R * R) continue;
@@ -165,7 +170,7 @@ static APART void pastaPairs(int last, int look) {      // pairs clearly apart i
     float dl = f_min(gap, i < nKin || j < nKin ? 0.003f : 0.0009f) / w; vec3 p = mul3(n, dl);
     if (last || i < nKin || j < nKin) { NTC[i] = NTC[i + 1] = NTC[j] = NTC[j + 1] = 1;      // friction, and the tack of starch and sauce
       vec3 va = add3(mul3(sub3(NP[i], NQ[i]), a0), mul3(sub3(NP[i + 1], NQ[i + 1]), a1)), vb = add3(mul3(sub3(NP[j], NQ[j]), b0), mul3(sub3(NP[j + 1], NQ[j + 1]), b1)), v = sub3(va, vb); v = sub3(v, mul3(n, d3(v, n))); float vl_ = len3(v);
-      if (vl_ > 1e-10f) p = sub3(p, mul3(v, f_min(1.0f / w * 0.8f, (i < nKin || j < nKin ? 1.2f * dl + 1e-7f : mu * dl + 3e-9f) / vl_)));
+      if (vl_ > 1e-10f) p = sub3(p, mul3(v, f_min(1.0f / w * 0.8f, (i < nKin || j < nKin ? 1.2f * dl + 1e-7f : mu * dl + tack) / vl_)));
     }
     NP[i] = add3(NP[i], mul3(p, NW[i] * a0)); NP[i + 1] = add3(NP[i + 1], mul3(p, NW[i + 1] * a1)); NP[j] = sub3(NP[j], mul3(p, NW[j] * b0)); NP[j + 1] = sub3(NP[j + 1], mul3(p, NW[j + 1] * b1));
   }

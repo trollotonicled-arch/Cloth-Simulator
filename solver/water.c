@@ -46,6 +46,7 @@ static uint8_t WC[MAXV + 16];    // touched by water at the last refresh
 static uint8_t WN[2][MAXV + 16];    // particles close by on either side
 static vec4 WU[MAXV + 16] A16;       // velocity of the water around a vertex, w = particle count
 static float WB[MAXV + 16];          // 1 where water surrounds the cloth
+static float LO[MAXV + 16]; static int laden;      // the load of food lying on the cloth
 static int wetCloth;             // 1: some vertex is wet, 2: water rests on the cloth
 
 enum {
@@ -82,7 +83,7 @@ EXPORT(waterReset) void waterReset(void) {
   nF = nFC = nFTT = 0; rndState = 0x9E3779B1u; wetCloth = 0;
   fD = f_max(WP[WP_SPACING], 0.0035f); fH = 1.8f * fD; fIH = 1.0f / fH; fIH2 = fIH * fIH; fRC = 0.5f * fD;
   fRho0 = 3.45f;                 // kernel sum of a settled block, so that poured volume is kept
-  for (int i = 0; i < MAXV + 16; i++) { WT[i] = WA[i] = WB[i] = 0; GS[i] = 1; WC[i] = 0; }
+  for (int i = 0; i < MAXV + 16; i++) { WT[i] = WA[i] = WB[i] = LO[i] = 0; GS[i] = 1; WC[i] = 0; } laden = 0;
   for (int e = 0; e < MAXEMIT; e++) EMT[e][9] = EMT[e][11] = 0;
   for (int i = MAXF; i < MAXF + 16; i++) { FP[i].x = 1e4f; FP[i].y = 1e4f; FP[i].z = 1e4f; FP[i].w = 0; FB[i] = FP[i]; FB[i].w = 0; FV[i].x = FV[i].y = FV[i].z = FV[i].w = 0; }
 }
@@ -595,9 +596,21 @@ static void clothMass(void) {
   float s = PR[PR_SPACING], minA = s * s * 0.12f, rho = f_max(PR[PR_DENSITY], 0.005f), soak = WP[WP_SOAK];
   for (int i = 0; i < nV; i++) {
     if (FL[i] & F_PIN) continue;
-    float m = f_max(MA[i], minA) * rho * (1.0f + soak * WT[i]), M = m + WA[i];
+    float m = f_max(MA[i], minA) * rho * (1.0f + soak * WT[i]), M = m + WA[i] + LO[i];
     P[i].w = 1.0f / M; GS[i] = m / M;
   }
+}
+
+// An apple outweighs the few points of cloth under it five thousand times over. While it lies on them they carry a share
+// of its mass, so that the pull of the whole sheet reaches it.
+static void foodLoad(void) {
+  static int n[MAXPC]; int any = 0; float th = PR[PR_THICK] + 0.0015f; for (int k = 0; k < nPc; k++) n[k] = 0;
+  for (int pass = 0; pass < 2; pass++) for (int i = 0; i < nV; i++) {
+    int k = CI[i] - MAXCOL, on = 0; if (k >= 0 && k < nPc && !(FL[i] & F_PIN)) { const float *c = cPos[k + MAXCOL]; on = CP[i].x * (P[i].x - c[0]) + CP[i].y * (P[i].y - c[1]) + CP[i].z * (P[i].z - c[2]) - CP[i].w < th; }
+    if (!pass) { if (on) n[k]++; continue; }
+    if (on) { LO[i] += (f_min(0.6f * FD[k][PB_MASS] / n[k], 0.01f) - LO[i]) * 0.5f; any = 1; } else if (LO[i] > 0) { LO[i] = LO[i] < 1e-6f ? 0 : LO[i] * 0.7f; any = 1; }
+  }
+  if (any || laden) clothMass(); laden = any;
 }
 
 INLINE void closestOnTri(vec3 p, vec3 a, vec3 b, vec3 c, float *u, float *w) {

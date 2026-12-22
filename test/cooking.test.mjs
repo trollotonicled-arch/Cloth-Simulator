@@ -36,5 +36,5 @@ test('dry spaghetti snaps, cooked spaghetti does not', async () => {
 
 test('the fork winds up and lifts a real forkful', async () => {
   const k = await kitchen('spaghetti'), P = k.K.pasta.P, high = () => { let n = 0; for (let i = 0; i < k.K.pasta.n; i++) if (P[i * 3 + 1] > 0.075) n++; return n / k.K.pasta.n; }; k.run(30); const h0 = high(); const top = k.K.pasta.def.at || [0, 0.03, 0];
-  await k.act({ act: 'twirl', at: [top[0], 0.03, top[2] ?? 0], want: 'down', speed: 1.1 }); k.run(270); await k.act({ act: 'twirl', want: 'up' }); k.run(150); assert.ok(high() > h0 + 0.04, `${high()} of the strands are lifted`);
+  await k.act({ act: 'twirl', at: [top[0], 0.03, top[2] ?? 0], want: 'down', speed: 1.1 }); k.run(270); await k.act({ act: 'twirl', want: 'up' }); k.run(150); assert.ok(high() > h0 + 0.12, `${high()} of the strands are lifted`);
 });

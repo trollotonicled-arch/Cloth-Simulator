@@ -85,7 +85,7 @@ export function foodScenes({ box, capsule, cylinder }) {
       build: bakery({ baked: true, minutes: 42, served: true, icing: 'strawberry' }, { oven: false, kitchen: { pieces: Array.from({ length: 9 }, (_, i) => { const a = i * 0.785, r = i < 8 ? 0.066 : 0; return put('strawberry', 0.22 + cos(a) * r, 0.076, 0.14 + sin(a) * r, { quat: qmul(axis(0, 1, 0, -a - PI / 2), SIDE), cut: [[[0, 0, 1], 0]] }); }) } }),
     }),
     S('spaghetti', 'Twirl spaghetti', 'Sixty cooked strands with tomato sauce. Hold the fork in the pile to wind it up, let go to lift.', {
-      cam: cam({ az: 16, el: 27, dist: 0.52, target: [0, 0.055, 0] }), tool: 'twirl', liquid: 'tomatosauce', pasta: true,
+      cam: cam({ az: 16, el: 30, dist: 0.46, target: [0, 0.04, 0] }), tool: 'twirl', liquid: 'tomatosauce', pasta: true,
       build: () => ({ sheets: [], colliders: [ware('pastabowl', [0, 0, 0], 'porcelain', { label: 'Pasta bowl' }), fork(), ...tools()], water: { d: 0.0048, budget: 6000, mix: 1 }, kitchen: { pasta: { form: 'nest', count: 60, at: [0, 0.022, 0], r: 0.066, coat: 'tomatosauce' }, pieces: [put('cherrytomato', 0.035, 0.12, 0.02), put('cherrytomato', -0.03, 0.125, -0.02), put('olive', 0.01, 0.13, 0.03)] } }),
     }),
     S('snap', 'Snap dry spaghetti', 'Raw spaghetti is glass-hard. Bend it with the Grab tool and it breaks, usually into three.', {
@@ -93,17 +93,17 @@ export function foodScenes({ box, capsule, cylinder }) {
       build: () => ({ sheets: [], colliders: [board(0, 0, 0.19, 0.12), ...tools()], water: { d: 0.006, budget: 2000, mix: 1 }, kitchen: { pasta: { form: 'dry', count: 70, at: [0, 0.0225, 0], fork: false } } }),
     }),
     S('boil', 'Cook spaghetti', 'Straight into boiling water. It softens from the bottom, sinks and curls. Nine minutes pass in a few seconds.', {
-      cam: cam({ az: 16, el: 36, dist: 1.0, target: [0, 0.1, 0] }), tool: 'grab', liquid: 'hotwater', pasta: true,
+      cam: cam({ az: 16, el: 38, dist: 0.74, target: [0, 0.1, 0] }), tool: 'grab', liquid: 'hotwater', pasta: true,
       build: () => ({ sheets: [], colliders: [ware('pot', [0, 0.012, 0], 'steel', { label: 'Saucepan' }), cylinder(0.105, 0.006, 0.002, [0, 0.006, 0], { mat: 'enamel', tint: DARK }), ...tools()], water: { d: 0.0085, budget: 9000, mix: 1 }, kitchen: { heat: { y: 0.03, r: 0.1, temp: 118, x: 0, z: 0, rate: 0.9 }, fill: [{ vessel: 0, liquid: 'hotwater', to: 0.72 }], pasta: { form: 'pot', count: 60, at: [0, 0.02, 0], r: 0.1, fork: false, pace: 40 } } }),
     }),
     S('fruitsplash', 'Fruit splash', 'Fruit drops into a bowl of water. Apples and melons float, grapes and mangoes sink, as they do in your kitchen.', {
-      cam: cam({ dist: 0.9, el: 22, target: [0, 0.08, 0] }), tool: 'food', liquid: 'water',
+      cam: cam({ dist: 0.68, el: 24, target: [0, 0.07, 0] }), tool: 'food', liquid: 'water',
       build: () => ({ sheets: [], colliders: [vessel('bowl', [0, 0, 0], { label: 'Glass bowl' }), ...tools()], water: { d: 0.0068, budget: 11000, mix: 1 }, kitchen: { fill: [{ vessel: 0, liquid: 'water', to: 0.62 }], pieces: [put('apple', -0.02, 0.3, 0.01), put('grape', 0.045, 0.36, 0.02), put('orange', 0.03, 0.46, -0.02), put('redgrape', -0.04, 0.42, 0.03), put('strawberry', 0.0, 0.56, 0.03), put('lime', -0.02, 0.62, -0.02), put('blueberry', 0.02, 0.68, 0.0), put('cherry', -0.03, 0.72, 0.02)] } }),
     }),
     {
-      ...S('fruitcloth', 'Fruit in a cloth', 'Cloth and food in one simulation: a linen square catches falling fruit. Cut the cloth, or pull out a pin.', { cam: cam({ dist: 1.35, el: 16, target: [0, 0.27, 0] }), tool: 'grab', liquid: 'water' }), dry: false, fabric: 'linen', color: '#e8e0cf', meshScale: 0.6, size: 0.5, params: { substeps: 14 },
+      ...S('fruitcloth', 'Fruit in a cloth', 'Cloth and food in one simulation: a linen square catches falling fruit. Cut the cloth, or pull out a pin.', { cam: cam({ az: 24, dist: 1.25, el: 24, target: [0, 0.29, 0] }), tool: 'grab', liquid: 'water' }), dry: false, fabric: 'linen', color: '#e8e0cf', meshScale: 0.6, size: 0.5, params: { substeps: 14 },
       build: () => ({
-        sheets: [{ kind: 'rect', w: 0.62, h: 0.62, map: (x, z) => [x * 0.95, 0.42 - 0.05 * (1 - (x * x + z * z) / 0.19), z * 0.95], pin: (u, v, i, j) => (Math.abs(u) > 0.3 && Math.abs(v) > 0.3 ? 0 : -1) }],
+        sheets: [{ kind: 'rect', w: 0.62, h: 0.62, map: (u, v) => { const x = u - 0.31, z = v - 0.31; return [x * 0.968, 0.43 - 0.045 * (1 - (x * x + z * z) / 0.1922), z * 0.968]; }, pin: (u, v) => ((u < 0.02 || u > 0.6) && (v < 0.02 || v > 0.6) ? 0 : -1) }],
         colliders: [...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => cylinder(0.008, 0.215, 0.002, [a * 0.3, 0.215, b * 0.3], { mat: 'walnut', ghost: true })), ...tools()], water: { d: 0.006, budget: 4000, mix: 1 },
         kitchen: { pieces: [put('apple', -0.05, 0.62, 0.02), put('orange', 0.06, 0.72, -0.03), put('lemon', 0.0, 0.82, 0.05), put('plum', -0.04, 0.92, -0.03), put('peach', 0.05, 1.02, 0.03), put('lime', -0.02, 1.12, 0.0), put('strawberry', 0.03, 1.2, 0.05), put('cherry', -0.05, 1.26, 0.04)] },
       }),

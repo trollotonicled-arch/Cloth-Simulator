@@ -1,5 +1,5 @@
 // Spaghetti on the table: how the strands are laid out, the fork that winds them up, and what the page needs to draw them.
-import { axis, qmul, qrot, vadd, vsub, vmul, clamp } from '../body/quat.js';
+import { axis, qmul, qrot, qinv, vadd, vsub, vmul, clamp } from '../body/quat.js';
 
 const MAXN = 4096, LINK = 0.008, TINE = 6;
 const { random, sin, cos, min, max, hypot, PI, floor, round, sqrt } = Math;
@@ -11,14 +11,14 @@ const TINES = FORK.tines.flatMap((x) => Array.from({ length: TINE + 1 }, (_, i) 
 export class Pasta {
   constructor(kitchen) {
     const x = (this.x = kitchen.x), m = x.memory.buffer, f = (p, n) => new Float32Array(m, p, n); this.k = kitchen;
-    this.P = f(x.ptrNP(), MAXN * 3); this.L = f(x.ptrNLK(), MAXN); this.R = f(x.ptrNRD(), MAXN); this.C = f(x.ptrNC(), MAXN * 8); this.K = f(x.ptrNK(), MAXN * 3); this.V = f(x.ptrNV(), MAXN * 3); this.SET = f(x.ptrNSET(), 8); this.reset();
+    this.P = f(x.ptrNP(), MAXN * 3); this.L = f(x.ptrNLK(), MAXN); this.R = f(x.ptrNRD(), MAXN); this.C = f(x.ptrNC(), MAXN * 8); this.K = f(x.ptrNK(), MAXN * 3); this.V = f(x.ptrNV(), MAXN * 3); this.SET = f(x.ptrNSET(), 8); this.G = new Int16Array(m, x.ptrNG(), 256); this.GO = f(x.ptrNGO(), 256 * 3); this.reset();
   }
   reset() { this.x.pastaReset(); this.n = 0; this.kin = 0; this.fork = null; this.snaps = 0; this.strands = 0; this.cooked = 0; this.def = null; }
   get on() { return this.n > 0; }
 
   // def: { form: 'nest' | 'dry' | 'pot', count, at: [x, y, z], r, cooked, length }
   setup(def) {
-    this.def = def; const { count = 60, form = 'nest', at = [0, 0, 0], r = 0.075, length = 0.256 } = def, per = min(floor((MAXN - 64) / count), round(length / LINK) + 1), cooked = def.cooked ?? (form === 'nest' ? 1 : 0); this.SET.set([def.pace ?? 30, 1, LINK, 0.0009, 0.00135, def.grip ?? 1, 1]);
+    this.def = def; const { count = 60, form = 'nest', at = [0, 0, 0], r = 0.075, length = 0.256 } = def, per = min(floor((MAXN - 64) / count), round(length / LINK) + 1), cooked = def.cooked ?? (form === 'nest' ? 1 : 0); this.SET.set([def.pace ?? 30, 1, LINK, 0.0009, 0.00135, def.grip ?? 1, 1, 3e-9]);
     this.kin = def.fork === false ? 0 : TINES.length; let n = this.kin; for (let i = 0; i < this.kin; i++) { this.L[i] = i % (TINE + 1) === TINE ? 0 : FORK.length / TINE; { const y = (i % (TINE + 1)) / TINE; this.R[i] = 0.00055 + (FORK.radius - 0.00055) * min(1, y * 3); } this.P.set([0, -9, 0], i * 3); }
     for (let s = 0; s < count; s++) {
       const path = this.path(form, s, count, at, r, per); if (path.length < 4) continue;
@@ -51,15 +51,27 @@ export class Pasta {
   // The fork: 'down' winds pasta up at a spot, 'up' lifts it, 'away' lays it aside.
   twirl({ at, want, speed }) { const f = this.fork; if (!f) return; if (speed !== undefined) f.speed = speed; if (at) { if (f.want === 'away' && f.at[1] < -5) { f.at = [at[0], at[1] + 0.12, at[2]]; f.fresh = true; } f.goal = at; } if (want) f.want = want; }
   before(dt) {
-    const f = this.fork; this.busy = this.k.held?.strand || (f && f.at[1] > -5) ? 0.6 : max(0, (this.busy || 0) - dt); this.SET[6] = this.busy > 0 ? 0.0001 : 1; if (!f) return;
+    const f = this.fork; this.busy = this.k.held?.strand || (f && f.at[1] > -5) ? 0.6 : max(0, (this.busy || 0) - dt); this.SET[6] = this.busy > 0 ? 0.0001 : 1; this.SET[7] = f?.want === 'up' && f.at[1] > -5 ? 1.5e-10 : 3e-9; if (!f) return;
     if (f.at[1] > -5) {
-      const g = f.goal || f.at, floor_ = this.k.floorAt([f.at[0], g[1] + 0.05, f.at[2]]) + 0.0006, y = f.want === 'down' ? floor_ : floor_ + (f.want === 'up' ? 0.17 : 0.3), d = vsub([g[0], y, g[2]], f.at), side = hypot(d[0], d[2]), s = min(1, (0.35 * dt) / (side || 1)), v = f.want === 'down' ? 0.35 : f.want === 'up' ? 0.03 + 0.17 * clamp((f.lean - 0.75) * 4, 0, 1) : 0.2; f.at = [f.at[0] + d[0] * s, f.at[1] + clamp(d[1], -v * dt, v * dt), f.at[2] + d[2] * s];
+      const g = f.goal || f.at, floor_ = this.k.floorAt([f.at[0], g[1] + 0.05, f.at[2]]) + 0.0006, y = f.want === 'down' ? floor_ : floor_ + (f.want === 'up' ? 0.17 : 0.3), d = vsub([g[0], y, g[2]], f.at), side = hypot(d[0], d[2]), s = min(1, (0.35 * dt) / (side || 1)), v = f.want === 'down' ? 0.35 : f.want === 'up' ? 0.03 + 0.17 * clamp((f.lean - 0.95) * 3, 0, 1) : 0.2; f.at = [f.at[0] + d[0] * s, f.at[1] + clamp(d[1], -v * dt, v * dt), f.at[2] + d[2] * s];
       const want = f.want === 'down' && f.at[1] < y + 0.012 ? (f.speed ?? 1.5) * 2 * PI : f.want === 'up' && f.lean < 0.9 ? 5 : f.want === 'away' ? -9 : 0; f.spin += (want - f.spin) * min(1, dt * 5); f.turn += f.spin * dt; if (f.want === 'away' && f.at[1] > y - 0.01) { f.at = [0, -9, 0]; f.fresh = true; f.spin = 0; }
     }
     // it turns about its own length, and is tilted while it is lifted so that the roll stays on
-    const lean = f.want === 'up' ? 1.2 : 0.1; f.lean += clamp(lean - f.lean, -1.6 * dt, 1.6 * dt); f.quat = f.at[1] < -5 ? [0, 0, 0, 1] : qmul(axis(0, 0, 1, -f.lean), axis(0, 1, 0, f.turn)); for (let i = 0; i < this.kin; i++) this.K.set(vadd(f.at, qrot(f.quat, TINES[i])), i * 3);
+    const lean = f.want === 'up' ? 1.5 : 0.1; f.lean += clamp(lean - f.lean, -1.6 * dt, 1.6 * dt); f.quat = f.at[1] < -5 ? [0, 0, 0, 1] : qmul(axis(0, 0, 1, -f.lean), axis(0, 1, 0, f.turn)); for (let i = 0; i < this.kin; i++) this.K.set(vadd(f.at, qrot(f.quat, TINES[i])), i * 3);
+    this.lock(f);
     if (f.fresh) { this.P.set(this.K.subarray(0, this.kin * 3)); this.x.pastaJump(); f.fresh = false; }
     const c = f.solid ||= this.k.sim.colliders.find((q) => q.fork); if (c) { this.k.put(c, f.at.slice(), f.quat.slice()); }
+  }
+  // Every turn round the tines multiplies the grip, so what is wound up when the lift begins stays put and the rest hangs from it.
+  lock(f) {
+    if (f.want !== 'up' || f.at[1] < -5) { if (f.roll) { f.roll = null; if (!this.k.held?.strand) this.x.pastaHold(0); } return; }
+    if (this.k.held?.strand) { f.roll = null; return; }
+    if (!f.roll) {
+      let near = [], id = 0; const q = qinv(f.quat), turns = new Map(); for (let i = this.kin; i < this.n; i++) { const p = qrot(q, [this.P[i * 3] - f.at[0], this.P[i * 3 + 1] - f.at[1], this.P[i * 3 + 2] - f.at[2]]); if (p[1] > -0.003 && p[1] < 0.05 && hypot(p[0], p[2]) < 0.0125) { near.push([i, p, id]); turns.set(id, (turns.get(id) || 0) + 1); } if (!(this.L[i] > 0)) id++; }
+      const most = [...turns].sort((a, b) => b[1] - a[1]).slice(0, max(3, round(this.strands * 0.15))).filter(([, n]) => n > 3).map(([k]) => k), held = new Set(most); near = near.filter(([, , k]) => held.has(k));      // a mouthful, not the whole plate
+      const step = max(1, near.length / 250); f.roll = []; for (let k = 0; k < near.length; k += step) f.roll.push(near[floor(k)]); f.roll.forEach(([i], k) => { this.G[k] = i; });
+    }
+    f.roll.forEach(([, p], k) => this.GO.set(qrot(f.quat, p), k * 3)); this.x.pastaDrag(...f.at); this.x.pastaHold(f.roll.length);
   }
   after() { this.snaps += this.x.getSnaps(); }
 

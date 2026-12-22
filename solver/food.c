@@ -41,6 +41,7 @@ static int fgP = -1; static vec3 fgL, fgT; static float fgK;           // the pi
 static float ML[8];              // mallet: on, collider, speed, push (m/s2), top speed, mass, lowest height, height now
 EXPORT(ptrML) float *ptrML(void) { return ML; }
 static float mlHit;
+static float PIS[MAXPC];         // how fast a piece came down on the cloth
 static uint8_t PIN[MAXPC];      // the vessel that a piece lies in, + 1
 EXPORT(ptrPIN) void *ptrPIN(void) { return PIN; }
 static float BLD[12];           // blender: on, collider of the jar, height of the blades, radius, spin (rad/s), grip, half height
@@ -192,7 +193,11 @@ static void foodPredict(float h) {
     if (asleep(i)) { b[PB_VX] = b[PB_VY] = b[PB_VZ] = b[PB_WX] = b[PB_WY] = b[PB_WZ] = 0; continue; }
     // cloth and spaghetti push back
     int k = MAXCOL + i; float im = PIM[i] / h; vec3 T = v3(cTrq[k][0] / h, cTrq[k][1] / h, cTrq[k][2] / h), dw = iinv(i, T);
-    for (int a = 0; a < 3; a++) { b[PB_VX + a] += f_clamp(cImp[k][a] * im, -1.5f, 1.5f); cImp[k][a] = cTrq[k][a] = 0; }
+    vec3 J = v3(f_clamp(cImp[k][0] * im, -1.5f, 1.5f), f_clamp(cImp[k][1] * im, -1.5f, 1.5f), f_clamp(cImp[k][2] * im, -1.5f, 1.5f)); float jl = len3(J); PIS[i] *= 1.0f - 5.0f * h; for (int a = 0; a < 3; a++) cImp[k][a] = cTrq[k][a] = 0;
+    if (jl > 1e-7f) {      // cloth gives back less speed than came in
+      vec3 u = mul3(J, 1.0f / jl); float v = d3(v3(b[PB_VX], b[PB_VY], b[PB_VZ]), u); if (-v > PIS[i]) PIS[i] = -v; float most = 0.12f + 0.45f * PIS[i]; if (v + jl > most) jl = f_max(most - v, 0); b[PB_VX] += u.x * jl; b[PB_VY] += u.y * jl; b[PB_VZ] += u.z * jl;
+      float rub = 1.0f - f_min(10.0f * h, 0.3f); for (int a = 0; a < 3; a++) { b[PB_VX + a] *= rub; b[PB_WX + a] *= rub; }
+    }
     float wl = len3(dw); if (wl > 20) dw = mul3(dw, 20 / wl); b[PB_WX] += dw.x; b[PB_WY] += dw.y; b[PB_WZ] += dw.z;
     float *L = PLQ[i], sub = L[1], m = b[PB_MASS];
     b[PB_VY] -= g * h;

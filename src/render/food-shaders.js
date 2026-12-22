@@ -171,7 +171,7 @@ void look(vec3 o, vec3 on, float dep, bool cut, float seed, inout Look L) {
   else if (uStyle == S_TOMATO) {
     float n = uP[0], wall = uP[1] * uR;
     if (n < 0.5) {      // peppers are hollow, the ribs and seeds hang inside
-      bool inner = !cut && dot(on.xz, q.xz) < -0.2 * r; if (inner) { L.base = mix(c2, c4, soft); L.rough = 0.4; L.coat = 0.5; vec3 k = dots3(o / 0.0042); if (k.x < 0.3 && r < 0.016 && q.y > 0.0) { L.base = c5; L.h = 0.0008; } }
+      bool inner = !cut && dot(on.xz, q.xz) < -0.2 * r && q.y < 0.039 - 0.017 * exp(-r * r * 6250.0); if (inner) { L.base = mix(c2, c4, soft); L.rough = 0.4; L.coat = 0.5; vec3 k = dots3(o / 0.0042); if (k.x < 0.3 && r < 0.016 && q.y > 0.0) { L.base = c5; L.h = 0.0008; } }
       else if (cut) { L.base = mix(c3, c4, 0.3 + 0.4 * soft); L.base = mix(L.base, c0, smoothstep(0.0012, 0.0003, dep)); if (r < 0.015 && q.y > 0.0) { vec3 k = dots3(o / 0.0036); L.base = mix(vec3(0.82, 0.84, 0.66), c5, smoothstep(0.4, 0.3, k.x)); } L.coat = 0.8; L.rough = 0.3; L.thin = 0.5; L.wrap = 0.5; }
       else { L.base = mix(c0, c1, 0.4 * soft); L.rough = 0.2; L.coat = 1.0; L.wrap = 0.3; }
     } else if (cut) {

@@ -2019,10 +2019,11 @@ static void integrate(float dt) {
   float irho = 1.0f / f_max(PR[PR_DENSITY], 0.005f);
   int aero = cn > 0 || ct > 0;
   cn *= irho; ct *= irho;   // area / mass is one over the area density
+  v128_t laze = vsplat(1.0f - f_min(dt * 14.0f, 0.3f));
   for (int i = 0; i < nV; i++) {
     v128_t p = vl(P + i);
     if (P[i].w == 0) { vs(Q + i, p); continue; }
-    v128_t v = vadd(vmul(vl(V + i), vk), vmul(vg, vsplat(GS[i])));
+    v128_t v = vadd(vmul(vl(V + i), LO[i] > 0 ? vmul(vk, laze) : vk), vmul(vg, vsplat(GS[i])));      // woven cloth swallows the bounce of what lands in it
     if (aero && GS[i] > 0.3f) {     // not under water
       v128_t r = vsub(vl(WD + i), v);
       v128_t n = vl(N + i);
@@ -2122,15 +2123,15 @@ EXPORT(step) int step(float dt) {
     if (nPc) { foodPredict(h); foodBlades(h); if (s % 3 == 0) foodRefresh(3 * h); foodSolve(h); malletHit(); foodVelocities(h); }
     if (nPN) pastaStep(h, s, sub, 4);
     solveStretch(h, s & 1);
-    if (wetCloth & 2) for (int k = 0; k < 4; k++) solveStretch(h, (s ^ k ^ 1) & 1);      // water is heavy: carry the load without rubbery stretch
+    if ((wetCloth & 2) || laden) for (int k = 0; k < 4; k++) solveStretch(h, (s ^ k ^ 1) & 1);      // water is heavy: carry the load without rubbery stretch
     if (s % bEvery == 0) solveBend(h, (s / bEvery) & 1, bEvery);
-    if (hasLRA) for (int k = PR[PR_TAUT] > 0 && (wetCloth & 2) ? 6 : 1; k > 0; k--) solveLRA();
+    if (hasLRA) for (int k = (PR[PR_TAUT] > 0 && (wetCloth & 2)) || laden ? 6 : 1; k > 0; k--) solveLRA();
     if (nZip) solveZips(h);
     if (self) {
       if (s % pEvery == 0) buildPairs(sthick, sthick * 0.55f);
       solvePairs();
     }
-    if ((s & 1) == 0) refreshContacts(thick + 0.03f);
+    if ((s & 1) == 0) { refreshContacts(thick + 0.03f); if (nPc && nV) foodLoad(); }
     if (nSkin && s % (sub / 3 + 1) == 0) refreshSkin((float)(s + 1) / sub, thick + 0.03f);
     if (wet) {
       if (s % wEvery == 0) { waterRefresh(h, wEvery); if (nPN) pastaWater(wEvery * h); }

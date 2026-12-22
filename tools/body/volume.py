@@ -96,10 +96,11 @@ def interior(A, order, klass, sdf, lo, dim):
         V, F = A[name]; a = np.maximum(np.floor((V.min(0) - lo) / VOX).astype(int) - 1, 0); b = np.minimum(np.ceil((V.max(0) - lo) / VOX).astype(int) + 1, dim); s = tuple(b - a)
         if min(s) < 1: continue
         fine = lo + a * VOX, tuple(2 * k for k in s), VOX / 2; w = wind(V, F, *fine)
-        if klass[name] == 1: full = fill(V, F, *fine); cave = full & ~w if name == 'heart' else None; w = w | full
+        if klass[name] == 1 and not name.startswith('airways'): full = fill(V, F, *fine); cave = full & ~w if name == 'heart' else None; w = w | full
         if name == 'small_intestine': w = ndimage.binary_dilation(w, iterations=2)          # loops lie close together
         w = w.astype(np.float32).reshape(s[0], 2, s[1], 2, s[2], 2).mean((1, 3, 5)); sl = tuple(slice(i, j) for i, j in zip(a, b)); k = klass[name]
-        occ[k][sl] = np.maximum(occ[k][sl], w); sc = w * pr[k]; m = (sc > best[sl]) & (w > 0.24); best[sl] = np.where(m, sc, best[sl]); ids[sl] = np.where(m, n + 2, ids[sl])
+        occ[k][sl] = np.maximum(occ[k][sl], w); sc = w * (3 if name.startswith('airways') else 1.1 if name.startswith('lung') else pr[k]); m = (sc > best[sl]) & (w > 0.24); best[sl] = np.where(m, sc, best[sl]); ids[sl] = np.where(m, n + 2, ids[sl])
+        if name == 'heart': c = cave.astype(np.float32).reshape(s[0], 2, s[1], 2, s[2], 2).mean((1, 3, 5)) > 0.5; ids[sl] = np.where(c, 255, ids[sl])     # the blood in its chambers
     ids[(ids == 0) & (sdf > 0)] = 1; ids[sdf < -VOX] = 0
     occ = np.stack([ndimage.gaussian_filter(o, 0.45) for o in occ]); return occ, ids
 

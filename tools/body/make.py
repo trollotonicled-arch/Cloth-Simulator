@@ -9,6 +9,7 @@ from concurrent.futures import ProcessPoolExecutor
 from PIL import Image, ImageFilter, ImageDraw
 from scipy.spatial import cKDTree
 import people as PP, fit, volume as vol
+from lungs import lungs
 
 MH, ARA, ANAT, WORK, OUT = sys.argv[1:6]
 HERE = os.path.dirname(os.path.abspath(__file__)); B = PP.BONES.index; NB = len(PP.BONES)
@@ -20,7 +21,8 @@ for n, t in (('skull', 7000), ('mandible', 1100), ('teeth', 2600), ('spine_cervi
 for n, t in (('ribs', 4200), ('clavicle', 300), ('scapula', 1000), ('humerus', 700), ('forearm', 400), ('hand', 1900), ('femur', 700), ('patella', 200), ('lower_leg', 600), ('foot', 2200)): both(n, 0, t)
 for n, t in (('brain', 8000), ('cerebellum', 1200), ('brainstem', 500), ('spinal_cord', 300), ('heart', 4200), ('liver', 2600), ('stomach', 400), ('spleen', 400), ('pancreas', 700), ('gallbladder', 260), ('small_intestine', 2248), ('colon', 2028), ('bladder', 300),
              ('esophagus', 300), ('trachea', 500), ('bronchi', 700), ('larynx', 1500), ('pharynx', 900), ('thymus', 260), ('appendix', 160), ('diaphragm', 1500), ('tongue', 500), ('salivary_glands', 300)): TABLE[n] = (1, t)
-for n, t in (('lung', 2600), ('kidney', 416), ('adrenal', 160)): both(n, 1, t)
+for n, t in (('lung', 3000), ('kidney', 416), ('adrenal', 160)): both(n, 1, t)
+both('airways', 1, 2600)
 for n, t in (('abdominal_muscles', 4200), ('pelvic_floor', 600)): TABLE[n] = (2, t)
 for n, t in (('back_muscles', 4200), ('calf', 1900), ('chest_muscles', 1500), ('deltoid', 1200), ('foot_muscles', 1600), ('forearm_muscles', 3400), ('gluteal', 1500), ('hamstrings', 1100), ('hand_muscles', 1300), ('iliopsoas', 500), ('adductors', 1000), ('intercostals', 2600), ('neck_muscles', 2200),
              ('quadriceps', 1700), ('rotator_cuff', 900), ('shin_muscles', 1500), ('shoulder_muscles', 2200), ('trapezius', 1500), ('upper_arm_muscles', 1300)): both(n, 2, t)
@@ -30,7 +32,17 @@ ORDER = sorted(TABLE, key=lambda n: (TABLE[n][0], n)); KLASS = {n: TABLE[n][0] f
 SOLID = {n: (0 if k == 0 else 2 if k == 2 else 1) for n, k in KLASS.items() if k in (0, 1, 2) or n in ('aorta', 'vena_cava_inferior', 'vena_cava_superior', 'pulmonary_vessels', 'carotid_l', 'carotid_r')}
 
 
+_anatomy = None
+
+
 def anatomy():
+    global _anatomy
+    if _anatomy is None:
+        A = source(); A.update(airways_l=A.pop('lung_l'), airways_r=A.pop('lung_r')); A.update(lungs(A)); _anatomy = A
+    return dict(_anatomy)
+
+
+def source():
     m = json.load(open(ANAT + '.json')); b = open(ANAT + '.bin', 'rb').read(); A = {}
     for q in m:
         if q['name'] != 'skin' and q['name'] not in TABLE: continue

@@ -85,3 +85,16 @@ test('a drink is named after what went in', () => {
   assert.equal(name(['cola', 300], ['icecream', 60, 1]), 'Cola float'); assert.match(name(['tomato', 100, 1], ['cucumber', 90, 1], ['pepper', 60, 1], ['water', 50]), /Gazpacho/); assert.equal(name(['milk', 200], ['kiwi', 50, 1], ['icecream', 80, 1]), 'Kiwi milkshake');
   for (const f of FOODS) for (const l of ['water', 'milk', 'cola', 'oliveoil']) assert.ok(name([f.id, 80, 1], [l, 200]).length > 3, `${f.id} in ${l}`);
 });
+
+test('pieces put inside each other part without driving themselves about', async () => {
+  for (const food of ['strawberry', 'carrot', 'orange']) {
+    const k = await kitchen('board', bare); for (let i = 0; i < 3; i++) await k.act({ act: 'serve', food, at: [0.002 * i, 0.05, 0.001 * i], n: 1, prep: 'whole' }); k.run(40);
+    const P = k.pieces(), K = k.K; assert.equal(P.length, 3); for (const p of P) K.B.set([0.001 * (p.slot % 3), 0.06, 0], p.slot * 32 + 2); k.sim.x.foodWake(); let top = 0; for (let i = 0; i < 20; i++) { k.run(3); for (const p of P) top = Math.max(top, Math.hypot(...K.state(p.slot).vel)); } k.run(200);
+    assert.ok(top < 1.3, `${food}: thrown out at ${top} m/s`); for (const p of P) { const a = K.at(p.slot), v = Math.hypot(...K.state(p.slot).vel); assert.ok(v < 0.08, `${food} still moves at ${v} m/s`); for (const q of P) if (q.slot > p.slot) { const b = K.at(q.slot), d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); assert.ok(d > Math.cbrt(p.vol) * 0.6, `${food}: ${d} m apart`); } }
+  }
+});
+
+test('a glass takes what fits and refuses the rest', async () => {
+  const k = await kitchen('drinks'), before = new Set(k.pieces()); await k.act({ act: 'serve', food: 'orange', prep: 'chunks', n: 5, vessel: 1 }); k.run(420);
+  const P = k.pieces().filter((p) => !before.has(p)); assert.ok(P.length >= 4 && k.K.brim === 1, `${P.length} pieces, refused ${k.K.brim} times`); const v = k.K.vessels[1]; const off = P.filter((p) => { const a = k.K.at(p.slot); return Math.hypot(a[0] - v.pos[0], a[2] - v.pos[2]) > 0.09; }); assert.ok(off.length <= 1, `${off.length} fell beside the glass`);
+});

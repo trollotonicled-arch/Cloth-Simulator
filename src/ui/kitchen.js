@@ -56,7 +56,7 @@ export class KitchenCard {
   pour() { const r = this.info?.read || []; const from = r.find((q) => q.i === this.target && q.ml > 10) || r.find((q) => q.ml > 10); if (!from) return; const to = r.filter((q) => q !== from).sort((a, b) => a.ml / a.full - b.ml / b.full)[0]; if (to) this.on.send('pourFrom', { from: from.i, to: to.i }); }
   aim(i) { this.target = i; this.t = 0; this.on.vessels(this.info?.read || [], i); if (this.info) this.draw(); }
   feed(info) {
-    const was = this.info; this.info = info; if (was && info.missed > was.missed) this.on.say('The knife met nothing. Draw the line across some food.'); if (was && info.full > was.full) this.on.say('The counter is full. Clear some of it first.');
+    const was = this.info; this.info = info; if (was && info.missed > was.missed) this.on.say('The knife met nothing. Draw the line across some food.'); if (was && info.brim > was.brim) this.on.say('It is full to the brim. Pour some out, or pick another glass.'); if (was && info.full > was.full) this.on.say('The counter is full. Clear some of it first.');
     const now = performance.now(), key = `${info.blender?.on}${info.busy}${info.oven?.phase}${info.pasta?.fork}${info.oven?.icing}`; if (now - this.t < 160 && key === this.key) return; this.t = now; this.key = key; this.draw();
   }
   draw() {

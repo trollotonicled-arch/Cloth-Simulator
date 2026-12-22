@@ -42,6 +42,7 @@ static float ML[8];              // mallet: on, collider, speed, push (m/s2), to
 EXPORT(ptrML) float *ptrML(void) { return ML; }
 static float mlHit;
 static float PIS[MAXPC];         // how fast a piece came down on the cloth
+static float PVP[MAXPC], PVC[MAXPC];      // speed before the contacts act, and the most that a piece stuck inside another may have after them
 static uint8_t PIN[MAXPC];      // the vessel that a piece lies in, + 1
 EXPORT(ptrPIN) void *ptrPIN(void) { return PIN; }
 static float BLD[12];           // blender: on, collider of the jar, height of the blades, radius, spin (rad/s), grip, half height
@@ -233,6 +234,11 @@ static void addCon(int a, int b, vec3 ra, vec3 n, float off, float mu, float al)
 }
 INLINE float softness(int i) { float L = FD[i][PB_R]; return 1.0f / (f_max(FD[i][PB_E], 2000.0f) * L * 1.2f); }     // metres per newton of one contact
 
+// Points of a piece that got past the middle of another would leave it on the far side and hold the two together for good.
+// Both pieces part along the line between their centres instead. rel: centre of the pushed piece seen from the other, l: the point.
+INLINE void part(const float *q, vec3 rel, vec3 l, vec3 *n, float d) {
+  if (d > -0.001f) return; vec3 u = qrotInv(q, rel); float s = len3(u); u = s > 1e-4f ? mul3(u, 1.0f / s) : v3(0, 1, 0); if (d3(u, *n) < 0) *n = u;
+}
 // Lists every point of a piece that may touch something before the next refresh.
 static float hollow(int id, float y);
 // A piece leaves a glass over its rim and no other way, however hard it is thrown about.
@@ -300,11 +306,11 @@ static void foodRefresh(float dt) {
       float mu = f_sqrt(b[PB_MU] * e[PB_MU]), as = al + softness(j); const float *qj = e + PB_QX; float sk = skin + 0.001f;
       for (int k = 0; k < np; k++) {
         vec3 r = sub3(wp[k], y); if (d3(r, r) > (Rj + sk) * (Rj + sk)) continue;
-        vec3 l = qrotInv(qj, r), n; float d = pieceDist(j, l, &n); if (d < sk) addCon(i, j, rp[k], n, d3(n, l) - d, mu, as);
+        vec3 l = qrotInv(qj, r), n; float d = pieceDist(j, l, &n); if (d < sk) { part(qj, mul3(rel, -1), l, &n, d); addCon(i, j, rp[k], n, d3(n, l) - d, mu, as); }
       }
       for (int k = 0, m = (int)e[PB_NPOINT]; k < m; k++) {
         vec3 rj = m3(PFM[j], v3(PPT[j][k][0], PPT[j][k][1], PPT[j][k][2])), r = sub3(add3(y, qrot(qj, rj)), x); if (d3(r, r) > (R + sk) * (R + sk)) continue;
-        vec3 l = qrotInv(q, r), n; float d = pieceDist(i, l, &n); if (d < sk) addCon(j, i, rj, n, d3(n, l) - d, mu, as);
+        vec3 l = qrotInv(q, r), n; float d = pieceDist(i, l, &n); if (d < sk) { part(q, rel, l, &n, d); addCon(j, i, rj, n, d3(n, l) - d, mu, as); }
       }
     }
   }
@@ -317,8 +323,10 @@ INLINE void stress(int i, vec3 r, vec3 f) {      // r and f in world space; summ
 INLINE void nudge(int i, vec3 r, vec3 p) { float *b = FD[i]; float m = PIM[i]; b[PB_X] += p.x * m; b[PB_Y] += p.y * m; b[PB_Z] += p.z * m; turn3(b + PB_QX, iinv(i, x3(r, p))); }
 INLINE float reach3(int i, vec3 r, vec3 n) { vec3 c = x3(r, n); return PIM[i] + d3(c, iinv(i, c)); }
 
+INLINE float pace(const float *b) { return f_sqrt(b[PB_VX] * b[PB_VX] + b[PB_VY] * b[PB_VY] + b[PB_VZ] * b[PB_VZ]) + b[PB_R] * f_sqrt(b[PB_WX] * b[PB_WX] + b[PB_WY] * b[PB_WY] + b[PB_WZ] * b[PB_WZ]); }
 static void foodSolve(float h) {
   float ih2 = 1.0f / (h * h);
+  for (int i = 0; i < nPc; i++) { PVP[i] = FD[i][PB_ON] > 0.5f ? pace(FD[i]) : 0; PVC[i] = 1e9f; }
   for (int it = 0; it < 2; it++) for (int k = 0; k < nFCC; k++) {
     FCon *c = FCC + k; int a = c->a, b = c->b; float *A = FD[a]; if (it == 0) c->ln = 0;
     vec3 ra = qrot(A + PB_QX, c->ra), xa = add3(pX(a), ra), n = c->n, org = v3(0, 0, 0); const float *qb = 0; int kc = -1;
@@ -328,6 +336,7 @@ static void foodSolve(float h) {
     if (C >= 0) continue;
     int sa = asleep(a), sb = b >= 0 ? asleep(b) : 1;
     float wa = sa ? 0 : reach3(a, ra, n), wb = b >= 0 && !sb ? reach3(b, rb, n) : 0, al = c->al * ih2; if (wa + wb == 0) continue;
+    if (b >= 0 && C < -0.002f) { float m = f_max(f_max(PVP[a], PVP[b]), 0.03f); PVC[a] = PVC[a] > 1e8f ? m : f_max(PVC[a], m); PVC[b] = PVC[b] > 1e8f ? m : f_max(PVC[b], m); }
     if (C < -0.006f) C = -0.006f;          // deep overlap is let out over several steps
     float dl = (-C - al * c->ln) / (wa + wb + al); if (c->ln + dl < 0) dl = -c->ln; if (dl == 0) continue;
     c->ln += dl; vec3 p = mul3(n, dl), pv = v3(0, 0, 0);
@@ -340,7 +349,7 @@ static void foodSolve(float h) {
       vec3 u = mul3(t, 1.0f / tl); float wt = (sa ? 0 : reach3(a, ra, u)) + (b >= 0 && !sb ? reach3(b, rb, u) : 0), f = f_min(tl / wt, c->mu * c->ln); p = sub3(p, mul3(u, f * 0.7f));
     }
     if (!sa) nudge(a, ra, p); if (b >= 0 && !sb) nudge(b, rb, mul3(p, -1));
-    vec3 f = mul3(p, ih2); stress(a, ra, f); if (b >= 0) stress(b, rb, mul3(f, -1));
+    if (b < 0 || C > -0.002f) { vec3 f = mul3(p, ih2); stress(a, ra, f); if (b >= 0) stress(b, rb, mul3(f, -1)); }      // parting after an overlap is no load on the food
     if (kc >= 0 && CO[kc][20] > 0.5f) { cImp[kc][0] -= p.x; cImp[kc][1] -= p.y; cImp[kc][2] -= p.z; }
     else if (kc >= 0) { HIT[kc][0] -= p.x / h; HIT[kc][1] -= p.y / h; HIT[kc][2] -= p.z / h; }
     if (sa && b >= 0 && !sb) { vec3 v = v3(FD[b][PB_VX], FD[b][PB_VY], FD[b][PB_VZ]); if (d3(v, v) > 0.0025f) A[PB_REST] = 0; }
@@ -408,6 +417,8 @@ static void foodVelocities(float h) {
       if (wb > 0) { float *B = FD[b]; dw = iinv(b, x3(rb, p)); B[PB_VX] -= p.x * PIM[b]; B[PB_VY] -= p.y * PIM[b]; B[PB_VZ] -= p.z * PIM[b]; B[PB_WX] -= dw.x; B[PB_WY] -= dw.y; B[PB_WZ] -= dw.z; }
     }
   }
+  // coming apart must not make two pieces faster than they were
+  for (int i = 0; i < nPc; i++) if (PVC[i] < 1e8f && FD[i][PB_ON] > 0.5f && !asleep(i)) { float *b = FD[i], v = pace(b); if (v > PVC[i]) { float s = PVC[i] / v; for (int a = 0; a < 3; a++) { b[PB_VX + a] *= s; b[PB_WX + a] *= s; } } }
   // approach speed for the bounce of the next substep
   for (int k = 0; k < nFCC; k++) {
     FCon *c = FCC + k; int a = c->a, b = c->b; float *A = FD[a]; vec3 n = c->n, vb = v3(0, 0, 0); if (c->ln > 0) { c->vn = 0; continue; }

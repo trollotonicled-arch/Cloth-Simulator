@@ -107,11 +107,11 @@ export class Panel {
   }
 
   buildTools(bar) {
-    this.toolBtns = TOOLS.map((t) => h('button', { type: 'button', class: 'tool', title: `${t.name} (${t.key})`, 'aria-label': t.name, html: ICONS[t.id], onclick: () => this.on.action('tool', t.id) }));
+    this.toolBtns = TOOLS.map((t) => h('button', { type: 'button', class: 'tool', 'data-tool': t.id, title: `${t.name} (${t.key})`, 'aria-label': t.name, html: ICONS[t.id], onclick: () => this.on.action('tool', t.id) }));
     bar.append(...this.toolBtns);
     const opt = document.getElementById('toolopts');
     const groups = TOOLS.map((t) => { const g = h('div', { class: 'opts' }, ...t.items.map((c) => this.control(c))); opt.append(g); return g; });
-    this.syncers.push(() => { const show = sceneTools(); bar.classList.toggle('many', show.length > 11); TOOLS.forEach((t, i) => { this.toolBtns[i].hidden = !show.includes(t); }); });
+    this.syncers.push(() => { const show = sceneTools(); bar.classList.toggle('many', show.length > 9); bar.classList.toggle('most', show.length > 11); TOOLS.forEach((t, i) => { this.toolBtns[i].hidden = !show.includes(t); }); });
     this.syncers.push(() => TOOLS.forEach((t, i) => { const on = t.id === S.tool; this.toolBtns[i].setAttribute('aria-pressed', on); groups[i].hidden = !on; if (on) opt.hidden = ![...groups[i].children].some((c) => !c.hidden); }));
   }
 

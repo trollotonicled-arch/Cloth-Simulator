@@ -69,7 +69,7 @@ const suites = {
     await scene(p, 'Dam break'); await until(async () => (await drops()) > 1000, 'a tank of water'); assert.equal(await points(p), 0); await shot(p, 'dam-break');
     // a cloth wall: cut it open, change the liquid while it runs
     await scene(p, 'Cloth dam'); const n0 = await points(p); await p.keyboard.press('x'); await drag(p, [[250, 260], [300, 380]]); await until(async () => (await points(p)) > n0, 'the dam is cut');
-    await p.click('#tab-water'); await p.click('.chip:has-text("Red wine")'); await until(async () => (await p.textContent('#subtitle')).includes('red wine'), 'liquid changes'); assert.equal(await p.locator('#page-water').getByLabel('Colour', { exact: true }).inputValue(), '#6a0c18');
+    await p.click('#tab-water'); await p.locator('#page-water').getByRole('button', { name: 'Red wine', exact: true }).click(); await until(async () => (await p.textContent('#subtitle')).includes('red wine'), 'liquid changes'); assert.equal(await p.locator('#page-water').getByLabel('Colour', { exact: true }).inputValue(), '#6a0c18');
     const v = p.locator('#page-water').getByLabel('Thickness value'); await v.fill('80'); await v.press('Enter'); assert.equal(await v.inputValue(), '80.0'); await p.waitForTimeout(1500); await shot(p, 'wine');
     await p.waitForTimeout(500); await p.reload(); await p.waitForSelector('#loading.done', { state: 'attached', timeout: 45000 }); assert.ok((await p.textContent('#subtitle')).includes('red wine'), 'the liquid survives a reload'); clean(p);
   },
@@ -121,6 +121,8 @@ const suites = {
     await p.click('#photodone'); assert.ok(await p.isVisible('#tools')); clean(p);
   },
   async phone() {
+    // eleven tools and the longest options fit beside each other, lying down too
+    { const q = await open({ ...devices['iPhone 13 landscape'] }), box = (n) => q.locator(n).boundingBox(); await q.locator('[data-tool="pour"]').tap(); await q.waitForTimeout(400); const [t, o, d] = [await box('#tools'), await box('#toolopts'), await box('#transport')], apart = (a, b) => a.x + a.width <= b.x || a.y + a.height <= b.y; assert.ok(apart(t, o) && apart(t, d), 'the tools are not covered'); assert.ok(t.y + t.height <= 342, 'all tools are on screen'); await shot(q, 'phone-wide'); clean(q); await q.context().close(); }
     const p = await open({ ...devices['iPhone 13'] }); await p.waitForTimeout(1500);
     const [fits, room] = await p.locator('#toolopts select:visible').evaluate((s) => { const c = document.createElement('canvas').getContext('2d'); c.font = getComputedStyle(s).font; const k = getComputedStyle(s); return [c.measureText(s.selectedOptions[0].text).width, s.clientWidth - parseFloat(k.paddingLeft) - parseFloat(k.paddingRight)]; }); assert.ok(fits <= room + 1, `the choice needs ${fits} px and has ${room}`); await shot(p, 'phone');
     const bad = await p.evaluate(() => [...document.querySelectorAll('#transport button, #tools button')].filter((b) => b.offsetParent && (b.getBoundingClientRect().right > innerWidth + 1 || b.getBoundingClientRect().left < 0)).map((b) => b.ariaLabel)); assert.deepEqual(bad, [], 'controls off screen');

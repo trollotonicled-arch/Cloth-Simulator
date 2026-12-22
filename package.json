@@ -1,0 +1,13 @@
+{
+  "name": "cloth-simulator",
+  "version": "1.0.0",
+  "description": "Real-time cloth simulation with exact cutting, tearing and physically based fabric rendering.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "build": "node tools/build-single.mjs",
+    "build:solver": "bash solver/build.sh"
+  }
+}

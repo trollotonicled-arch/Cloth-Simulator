@@ -1,0 +1,70 @@
+// Message-driven simulation host. Identical whether it runs in a worker or on the main thread.
+import { ClothSim, SHEET_STRIDE } from './cloth.js';
+
+export function createHost(post) {
+  let sim = null, ready = null, sentTopo = -1, pinsDirty = true, seq = 0;
+  const pool = [];
+
+  const topology = () => {
+    const { nv, nt } = sim, nb = sim.x.getNBE();
+    const uv = sim.R.slice(0, nv * 4);
+    for (let i = 0; i < nv; i++) uv[i * 4] -= uv[i * 4 + 2] * SHEET_STRIDE;
+    const [a, b, c] = sim.TR, R = sim.R;
+    const hand = Math.sign((R[b * 4] - R[a * 4]) * (R[c * 4 + 1] - R[a * 4 + 1]) - (R[b * 4 + 1] - R[a * 4 + 1]) * (R[c * 4] - R[a * 4])) || 1;
+    const s = sim.scene.sheets[0];
+    return { tri: sim.TR.slice(0, nt * 3), edges: sim.BE.slice(0, nb * 4), uv, nv, hand, meta: s.kind === 'disc' ? { w: s.r * 2, h: s.r * 2 } : { w: s.w, h: s.h } };
+  };
+
+  const frame = (ms = 0, steps = 0) => {
+    const n = sim.nv * 4;
+    let buf = pool.pop();
+    if (!buf || buf.byteLength < n * 12) buf = new ArrayBuffer(Math.ceil(n * 1.15) * 12);
+    const f = new Float32Array(buf);
+    f.set(sim.O.subarray(0, n), 0); f.set(sim.N.subarray(0, n), n); f.set(sim.T.subarray(0, n), n * 2);
+    const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+    for (let i = 0; i < n; i += 4) for (let a = 0; a < 3; a++) { const v = f[i + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
+    const msg = { type: 'frame', buf, nv: sim.nv, box: [...lo, ...hi], stats: { ...sim.stats(), ms, steps }, seq: seq++ }, transfer = [buf];
+    if (sentTopo !== sim.topo) { sentTopo = sim.topo; msg.topo = topology(); transfer.push(msg.topo.tri.buffer, msg.topo.edges.buffer, msg.topo.uv.buffer); pinsDirty = true; }
+    if (pinsDirty) { pinsDirty = false; const p = []; for (let i = 0; i < sim.nv; i++) if (sim.FL[i] & 1) p.push(i); msg.pins = p; }
+    if (sim.collidersDirty) { sim.collidersDirty = false; msg.solids = describe(); }
+    const tr = new Float32Array(sim.colliders.length * 7);
+    sim.colliders.forEach((c, i) => { tr.set(c.pos, i * 7); tr.set(c.quat, i * 7 + 3); });
+    msg.tr = tr;
+    msg.undo = sim.undoStack.length;
+    post(msg, transfer);
+  };
+  const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball }) => ({ type, dims, pos, quat, mat, sdf, scale, ball }));
+
+  const commands = {
+    params: (m) => sim.setParams(m.params),
+    load(m) {
+      if (m.params) sim.setParams(m.params);
+      sim.load(m.scene, m.res); sentTopo = -1; sim.collidersDirty = true;
+      // give the scene a head start, so that it opens mid-motion
+      for (let i = 0; i < (m.warm || 0); i++) sim.step(1 / 60);
+      sim.x.computeFrame(); frame();
+      post({ type: 'loaded', scene: m.scene });
+    },
+    tick(m) {
+      if (m.buf) pool.push(m.buf);
+      const t = performance.now();
+      for (let i = 0; i < m.steps; i++) sim.step(m.dt);
+      if (m.steps || m.force) { sim.x.computeFrame(); frame(performance.now() - t, m.steps); }
+      else post({ type: 'idle' });
+    },
+    cutBegin: () => sim.cutBegin(),
+    cut: (m) => { const n = sim.cutSegment(m.eye, m.a, m.b); if (n) post({ type: 'cut', n }); },
+    cutPath: (m) => { sim.cutBegin(); let n = 0; for (let i = 1; i < m.dirs.length; i++) n += sim.cutSegment(m.eye, m.dirs[i - 1], m.dirs[i]); post({ type: 'cut', n }); },
+    undo: () => sim.undo(),
+    grab: (m) => sim.grabBegin(m.p, m.r), drag: (m) => sim.grabMove(m.p), drop: () => sim.grabEnd(),
+    pin: (m) => { sim.pin(m.p, m.r, m.mode); pinsDirty = true; }, unpinAll: () => { sim.unpinAll(); pinsDirty = true; },
+    blow: (m) => sim.blow(m.on ? m : null),
+    ball: (m) => sim.throwBall(m.pos, m.vel, m.r, m.mass, m.mat),
+  };
+
+  return async (m) => {
+    if (m.type === 'init') { ready = ClothSim.create().then((s) => { sim = s; post({ type: 'ready', maxV: s.maxV }); }); return ready; }
+    await ready;
+    try { commands[m.type](m); } catch (e) { post({ type: 'error', message: String((e && e.stack) || e) }); }
+  };
+}

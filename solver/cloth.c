@@ -547,7 +547,10 @@ static void rebuildConstraints(void) {
   nPair = 0;
 }
 
-EXPORT(rebuild) void rebuild(void) { buildEdges(); rebuildConstraints(); }
+EXPORT(rebuild) void rebuild(void) {
+  buildEdges(); rebuildConstraints();
+  for (int i = 0; i < nV; i++) CI[i] = -1;
+}
 
 // Material parameters changed: refresh masses and compliances without touching topology.
 EXPORT(refreshMaterial) void refreshMaterial(void) {
@@ -579,6 +582,21 @@ static void computeNormals(void) {
     else { N[i].x = 0; N[i].y = 1; N[i].z = 0; }
     N[i].w = 0;
   }
+}
+
+// Relaxing a position pulls it towards the inside of whatever the cloth is wrapped around: put it back on the surface.
+static float cPos[MAXCOL][3];
+INLINE v128_t clearOf(int i, v128_t p) {
+  float th = PR[PR_THICK] * 0.8f;
+  int k = CI[i];
+  if (k >= 0) {
+    v128_t n = vl(CP + i);
+    float d = dot3(n, vsub(p, wasm_f32x4_make(cPos[k][0], cPos[k][1], cPos[k][2], 0))) - CP[i].w - th;
+    if (d < 0) p = vsub(p, vmul(wasm_f32x4_replace_lane(n, 3, 0.0f), vsplat(d)));
+  }
+  float y = wasm_f32x4_extract_lane(p, 1);
+  if (PR[PR_FLOOR] > 0.5f && y < th * 0.7f && P[i].y >= 0) p = wasm_f32x4_replace_lane(p, 1, th * 0.7f);
+  return p;
 }
 
 // Render-side vertex frame: normals, warp tangents and warp/weft strain.
@@ -626,7 +644,7 @@ EXPORT(computeFrame) void computeFrame(void) {
   for (int i = 0; i < nV; i++) {
     float deg = SM[i].w, su = OP[i].w, sv = WD[i].w;
     v128_t p = vl(P + i);
-    if (!CM[i] && deg > 0 && P[i].w > 0) p = vadd(p, vmul(vsub(vmul(vl(SP + i), vsplat(1.0f / (deg + 1))), p), vsplat(0.45f)));
+    if (!CM[i] && deg > 0 && P[i].w > 0) p = clearOf(i, vadd(p, vmul(vsub(vmul(vl(SP + i), vsplat(1.0f / (deg + 1))), p), vsplat(0.45f))));
     v128_t n = wasm_f32x4_replace_lane(vadd(vl(SM + i), vmul(vl(N + i), vsplat(deg * 0.35f))), 3, 0.0f);
     float l = f_sqrt(dot3(n, n));
     if (l > 1e-9f) n = vmul(n, vsplat(1.0f / l)); else n = wasm_f32x4_replace_lane(vl(N + i), 3, 0.0f);
@@ -953,7 +971,7 @@ static void solvePairs(void) {
 
 // --------------------------------------------------------------- colliders --
 
-static float cPos[MAXCOL][3], cRot[MAXCOL][4], cVel[MAXCOL][3], cAng[MAXCOL][3], cImp[MAXCOL][3], cRad[MAXCOL];
+static float cRot[MAXCOL][4], cVel[MAXCOL][3], cAng[MAXCOL][3], cImp[MAXCOL][3], cRad[MAXCOL];
 
 static float sdfSample(vec3 p, vec3 *g) {
   float x = (p.x - sdfO[0]) / sdfH, y = (p.y - sdfO[1]) / sdfH, z = (p.z - sdfO[2]) / sdfH;
@@ -1646,7 +1664,7 @@ EXPORT(step) int step(float dt) {
   float h = dt / sub;
   float thick = PR[PR_THICK];
   int self = PR[PR_SELF] > 0.5f;
-  float sthick = f_max(PR[PR_SELFTHICK], PR[PR_SPACING] * 0.75f);
+  float sthick = f_max(PR[PR_SELFTHICK], PR[PR_SPACING] * 0.9f);
   if (sthick > PR[PR_SPACING] * 1.6f) sthick = PR[PR_SPACING] * 1.6f;
   int nEvery = sub <= 6 ? 2 : 6, pEvery = sub <= 8 ? 3 : 6, bEvery = sub <= 6 ? 1 : 2;
 

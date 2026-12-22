@@ -211,7 +211,7 @@ export const SCENES = [
       return {
         sheets: [{ kind: 'disc', r: 0.62, map: (x, z) => [x, y + 0.045 - 0.05 * Math.exp(-(x * x + z * z) / 0.01) + 0.003 * sin(x * 13 + z * 7), z], pin: (x, z) => (hypot(x, z) < 0.03 ? 1 : -1) }],
         groups: { 1: { pos: [0, y - 0.005, 0], quat: ID } },
-        colliders: [torus(0.19, 0.024, [0, y, 0], { friction: 0.5 }), cylinder(0.014, y / 2 - 0.01, 0.004, [0.214, y / 2 - 0.01, 0], { mat: 'brass', ghost: true })],
+        colliders: [torus(0.19, 0.024, [0, y, 0], { friction: 0.5 }), cylinder(0.014, y / 2 - 0.01, 0.004, [0.214, y / 2 - 0.01, 0], { mat: 'brass', friction: 0.5 })],
         animate(t, api) {
           const T = 15, p = t % T;
           const d = p < 10 ? 1.32 * ease((p - 0.8) / 7.5) : 1.32;

@@ -53,7 +53,7 @@ function receive(m) {
       if (m.solids) renderer.setSolids(m.solids);
       if (m.topo) { renderer.setTopology(m.topo); mesh.tri = m.topo.tri; mesh.nt = m.topo.tri.length / 3; }
       if (m.pins) mesh.pins = m.pins;
-      renderer.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box);
+      renderer.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box, m.spacing);
       mesh.P = f; renderer.moveSolids(m.tr);
       if (current) spare = current;
       current = m.buf;

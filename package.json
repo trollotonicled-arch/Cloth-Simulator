@@ -8,6 +8,7 @@
     "start": "node tools/serve.mjs",
     "test": "node --test \"test/*.test.mjs\"",
     "test:ui": "node test/ui.e2e.mjs",
+    "test:layers": "node test/layers.e2e.mjs",
     "build": "node tools/build-single.mjs",
     "build:solver": "bash solver/build.sh"
   }

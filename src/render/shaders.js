@@ -451,11 +451,12 @@ export const SOLID_VS = `
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
 uniform mat4 uViewProj, uModel;
+uniform float uPush;      // clip-space depth offset that reads as a few millimetres further away: contact is never a tie
 out vec3 vPos, vN, vObj, vObjN;
 void main() {
   vec4 p = uModel * vec4(aPos, 1.0);
   vPos = p.xyz; vN = mat3(uModel) * aNrm; vObj = aPos; vObjN = aNrm;
-  gl_Position = uViewProj * p;
+  gl_Position = uViewProj * p; gl_Position.z += uPush;
 }`;
 
 const SURFACE = `
@@ -618,8 +619,8 @@ in vec3 vDir; out vec4 frag;
 void main() { frag = vec4(min(backdrop(normalize(vDir)), vec3(40.0)), 1.0); }`;
 
 export const FLOOR_VS = `
-uniform mat4 uViewProj; out vec3 vPos;
-void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vPos = vec3(p.x, 0.0, p.y) * 40.0; gl_Position = uViewProj * vec4(vPos, 1.0); }`;
+uniform mat4 uViewProj; uniform float uPush; out vec3 vPos;
+void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0; vPos = vec3(p.x, 0.0, p.y) * 40.0; gl_Position = uViewProj * vec4(vPos, 1.0); gl_Position.z += uPush; }`;
 
 export const FLOOR_FS = COMMON + LIGHTS + ENV_FN + BACKDROP + `
 in vec3 vPos;

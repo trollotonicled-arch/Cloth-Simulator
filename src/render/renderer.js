@@ -241,8 +241,8 @@ export class Renderer {
     const gl = this.gl; gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, this.bTri); gl.bufferSubData(gl.ARRAY_BUFFER, 0, sOut, 0, n * 3);
   }
 
-  setFrame(P, N, T, nv, box) {
-    this.cpuP = P;
+  setFrame(P, N, T, nv, box, spacing = 0.012) {
+    this.cpuP = P; this.gap = Math.min(Math.max(spacing * 0.45, 0.004), 0.012);
     this.upload(this.tPos, P, nv); this.upload(this.tNrm, N, nv); this.upload(this.tTan, T, nv);
     this.nv = nv; this.box = box;
     this.samples = 0;
@@ -348,7 +348,7 @@ export class Renderer {
 
   get sheer() { const f = this.fabric; return f.opacity * (1 - f.gaps * (f.weaveOpen || 0)) < 0.99; }
 
-  drawSolids(vp, eye, common, mirror) {
+  drawSolids(vp, eye, common, mirror, proj) {
     const gl = this.gl, u = { ...common, uViewProj: vp, uEye: eye, uClip: mirror ? 0.0 : -100 };
     this.bindAll(mirror);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND);
@@ -356,7 +356,7 @@ export class Renderer {
     if (this.solids.length) {
       gl.disable(gl.CULL_FACE); gl.useProgram(this.pSolid.p); setUniforms(gl, this.pSolid, u);
       for (const s of this.solids) {
-        setUniforms(gl, this.pSolid, { uModel: s.model, uKind: KINDS[s.mat] ?? 0, uTintC: s.tint || [0.30, 0.022, 0.018] });
+        setUniforms(gl, this.pSolid, { uModel: s.model, uPush: this.pushSolid(proj, eye, s), uKind: KINDS[s.mat] ?? 0, uTintC: s.tint || [0.30, 0.022, 0.018] });
         gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0);
       }
     }
@@ -375,8 +375,10 @@ export class Renderer {
       this.sortTriangles(eye);
       gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.CULL_FACE); setUniforms(gl, this.pCloth, { uSide: 1, uThick: 0 });
-      gl.bindVertexArray(this.vCloth); gl.drawElementsInstanced(gl.TRIANGLES, this.patchCount, gl.UNSIGNED_SHORT, 0, this.nt);
-      gl.disable(gl.BLEND);
+      // Layers never reject each other: a triangle sorted slightly out of turn must not punch a hole. Depth follows afterwards.
+      const all = () => gl.drawElementsInstanced(gl.TRIANGLES, this.patchCount, gl.UNSIGNED_SHORT, 0, this.nt);
+      gl.bindVertexArray(this.vCloth); gl.depthMask(false); all(); gl.depthMask(true);
+      gl.disable(gl.BLEND); gl.colorMask(false, false, false, false); all(); gl.colorMask(true, true, true, true);
     } else {
       gl.enable(gl.CULL_FACE); gl.bindVertexArray(this.vCloth);
       for (const side of [1, -1]) {
@@ -407,6 +409,35 @@ export class Renderer {
     };
   }
 
+  // The near plane sits just in front of the closest thing in view, which leaves the depth buffer hundreds of
+  // times finer than any gap in the scene.
+  nearPlane(eye, x, y, z, t, aspect) {
+    let d = 4;
+    const box = (lo, hi) => { let s = 0; for (let a = 0; a < 3; a++) s += Math.max(lo[a] - eye[a], 0, eye[a] - hi[a]) ** 2; d = Math.min(d, Math.sqrt(s)); };
+    if (this.box) box(this.box.slice(0, 3), this.box.slice(3, 6));
+    for (const s of this.solids) d = Math.min(d, Math.max(0, Math.hypot(s.pos[0] - eye[0], s.pos[1] - eye[1], s.pos[2] - eye[2]) - s.mesh.r));
+    for (const a of [-1, 1]) for (const b of [-1, 1]) { const v = x[1] * a * t * aspect + y[1] * b * t - z[1]; if (v < 0) d = Math.min(d, eye[1] / -v); }
+    return Math.max(0.02, d * 0.6);
+  }
+
+  // Clip-space offset that makes a surface at distance `dist` compare as `metres` further away.
+  push(proj, dist, metres) { return proj[14] * (1 / (1 + metres / dist) - 1); }
+  // Coarse cloth cuts corners across round edges, so the margin grows with the mesh spacing, but never beyond the object itself.
+  margin(s) { const d = s.dims, thin = s.type === 5 ? 1 : s.type === 1 ? Math.min(d[0], d[1], d[2]) : s.type === 3 ? d[1] : s.type === 4 ? Math.min(d[0], d[1]) : d[0]; return Math.min(this.gap, thin * 0.6); }
+  pushSolid(proj, eye, s) { return this.push(proj, Math.max(0.12, Math.hypot(s.pos[0] - eye[0], s.pos[1] - eye[1], s.pos[2] - eye[2]) - Math.min(s.mesh.r, 1.2) * 0.5), this.margin(s)); }
+  pushFloor(proj, eye) { return this.push(proj, Math.max(Math.abs(eye[1]), 0.02), this.gap); }
+
+  // Matrices for one lens sample (lx, ly) and sub-pixel offset (jx, jy).
+  camera(cam, jx, jy, lx, ly) {
+    const W = this.vw, H = this.vh, far = 80, aspect = W / H, t = 1 / Math.tan(cam.fov / 2);
+    const z = normalize(sub(cam.eye, cam.at)), x = normalize(cross([0, 1, 0], z)), y = cross(z, x), near = this.nearPlane(cam.eye, x, y, z, 1 / t, aspect);
+    const eye = add(cam.eye, add(scale(x, lx), scale(y, ly))), at = add(cam.at, add(scale(x, lx), scale(y, ly)));
+    // shifting the frustum keeps the focal plane fixed while the lens sample moves
+    const proj = perspective(cam.fov, aspect, near, far, (jx * 2) / W - ((t / aspect) * lx) / cam.focus, (jy * 2) / H - (t * ly) / cam.focus);
+    const view = lookAt(eye, at);
+    return { near, far, eye, proj, view, vp: mul(proj, view) };
+  }
+
   // cam: { eye, at, fov, focus, aperture } ; o: look options
   render(cam, o) {
     const gl = this.gl, W = this.vw, H = this.vh;
@@ -431,12 +462,8 @@ export class Renderer {
 
     this.shadows(kd, seed);
 
-    const near = 0.05, far = 80, aspect = W / H, t = 1 / Math.tan(cam.fov / 2);
-    const z = normalize(sub(cam.eye, cam.at)), x = normalize(cross([0, 1, 0], z)), y = cross(z, x);
-    const eye = add(cam.eye, add(scale(x, lx), scale(y, ly))), at = add(cam.at, add(scale(x, lx), scale(y, ly)));
-    // shifting the frustum keeps the focal plane fixed while the lens sample moves
-    const proj = perspective(cam.fov, aspect, near, far, (jx * 2) / W - ((t / aspect) * lx) / cam.focus, (jy * 2) / H - (t * ly) / cam.focus);
-    const view = lookAt(eye, at), vp = mul(proj, view);
+    const { near, far, eye, proj, view, vp } = this.camera(cam, jx, jy, lx, ly);
+    this.near = near; this.far = far;
     this.pix = (2 * Math.tan(cam.fov / 2)) / H;
 
     const F = this.env.floor, common = {
@@ -450,17 +477,17 @@ export class Renderer {
       const mv = mul(view, new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fMir); gl.viewport(0, 0, this.mw, this.mh); gl.depthMask(true); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const me = [eye[0], -eye[1], eye[2]], mvp = mul(proj, mv);
-      this.drawSolids(mvp, me, common, true); this.drawCloth(mvp, me, common, true);
+      this.drawSolids(mvp, me, common, true, proj); this.drawCloth(mvp, me, common, true);
       bind(gl, 11, gl.TEXTURE_2D, this.tMir); gl.generateMipmap(gl.TEXTURE_2D);
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fMs); gl.viewport(0, 0, W, H); gl.depthMask(true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    this.drawSolids(vp, eye, common, false);
+    this.drawSolids(vp, eye, common, false, proj);
     if (!this.sheer) this.drawCloth(vp, eye, common, false);
     gl.bindVertexArray(this.vEmpty); gl.disable(gl.CULL_FACE);
     if (o.floor) {
       gl.useProgram(this.pFloor.p);
-      setUniforms(gl, this.pFloor, { ...common, ...this.envU, ...this.back, uViewProj: vp, uEye: eye, uFloorKind: F.kind, uFloorCol: F.color, uFloorRough: F.rough, uFade: this.env.fade, uReflect: reflect ? F.reflect : 0, uMirror: 11, uInvRes: [1 / W, 1 / H], uMirrorLods: Math.min(this.mLods, 6) });
+      setUniforms(gl, this.pFloor, { ...common, ...this.envU, ...this.back, uViewProj: vp, uEye: eye, uPush: this.pushFloor(proj, eye), uFloorKind: F.kind, uFloorCol: F.color, uFloorRough: F.rough, uFade: this.env.fade, uReflect: reflect ? F.reflect : 0, uMirror: 11, uInvRes: [1 / W, 1 / H], uMirrorLods: Math.min(this.mLods, 6) });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
     gl.useProgram(this.pSky.p);
@@ -475,11 +502,11 @@ export class Renderer {
 
     let tex = this.tCol;
     if (photo) { this.samples++; tex = this.post.accumulate(tex, this.samples); }
-    this.present(cam, o, tex, !!photo, near, far);
+    this.present(cam, o, tex, !!photo);
   }
 
-  present(cam, o, tex, photo, near = 0.05, far = 80) {
-    const gl = this.gl, cw = this.canvas.width, ch = this.canvas.height;
+  present(cam, o, tex, photo) {
+    const gl = this.gl, near = this.near, far = this.far, cw = this.canvas.width, ch = this.canvas.height;
     // circle of confusion in pixels for a point far behind the focal plane
     const coc = photo ? 0 : (cam.aperture / cam.focus) * (this.vh / (2 * Math.tan(cam.fov / 2)));
     this.post.run(tex, this.tDep, null, cw, ch, {

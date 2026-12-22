@@ -23,7 +23,7 @@ export function createHost(post) {
     f.set(sim.O.subarray(0, n), 0); f.set(sim.N.subarray(0, n), n); f.set(sim.T.subarray(0, n), n * 2);
     const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     for (let i = 0; i < n; i += 4) for (let a = 0; a < 3; a++) { const v = f[i + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
-    const msg = { type: 'frame', buf, nv: sim.nv, box: [...lo, ...hi], stats: { ...sim.stats(), ms, steps }, seq: seq++ }, transfer = [buf];
+    const msg = { type: 'frame', buf, nv: sim.nv, box: [...lo, ...hi], spacing: sim.spacing, stats: { ...sim.stats(), ms, steps }, seq: seq++ }, transfer = [buf];
     if (sentTopo !== sim.topo) { sentTopo = sim.topo; msg.topo = topology(); transfer.push(msg.topo.tri.buffer, msg.topo.edges.buffer, msg.topo.uv.buffer); pinsDirty = true; }
     if (pinsDirty) { pinsDirty = false; const p = []; for (let i = 0; i < sim.nv; i++) if (sim.FL[i] & 1) p.push(i); msg.pins = p; }
     if (sim.collidersDirty) { sim.collidersDirty = false; msg.solids = describe(); }

@@ -1,6 +1,9 @@
 // Pointer input: camera gestures, the tools, and the 2D overlay that shows what they will do.
 import { S } from './settings.js';
 import { add, sub, scale, normalize } from '../math.js';
+import { latheMesh, shapeOf } from '../food/vessels.js';
+import { foodById } from '../food/kinds.js';
+import { qrot, qinv } from '../body/quat.js';
 
 const TAU = Math.PI * 2;
 
@@ -14,6 +17,13 @@ export function outline(shape) {
   p.push(p[0].slice(), [p[0][0] + (p[1][0] - p[0][0]) * 0.6, p[0][1] + (p[1][1] - p[0][1]) * 0.6]);      // overlap closes the loop
   return p;
 }
+
+// Distance along a ray to a triangle given by offsets into P, or a very large number.
+const cross3 = (o, d, P, a, b, c) => {
+  const ax = P[a], ay = P[a + 1], az = P[a + 2], ex = P[b] - ax, ey = P[b + 1] - ay, ez = P[b + 2] - az, fx = P[c] - ax, fy = P[c + 1] - ay, fz = P[c + 2] - az, px = d[1] * fz - d[2] * fy, py = d[2] * fx - d[0] * fz, pz = d[0] * fy - d[1] * fx, det = ex * px + ey * py + ez * pz; if (Math.abs(det) < 1e-14) return 1e9;
+  const tx = o[0] - ax, ty = o[1] - ay, tz = o[2] - az, u = (tx * px + ty * py + tz * pz) / det; if (u < 0 || u > 1) return 1e9; const qx = ty * ez - tz * ey, qy = tz * ex - tx * ez, qz = tx * ey - ty * ex, v = (d[0] * qx + d[1] * qy + d[2] * qz) / det; if (v < 0 || u + v > 1) return 1e9;
+  const t = (fx * qx + fy * qy + fz * qz) / det; return t > 0.01 ? t : 1e9;
+};
 
 export class Tools {
   // app: { camera, send(msg), mesh() -> {P, tri, nt, pins}, wake() }
@@ -62,6 +72,7 @@ export class Tools {
     e.preventDefault(); this.el.focus({ preventScroll: true });
     this.el.setPointerCapture(e.pointerId);
     const p = this.local(e); this.pointers.set(e.pointerId, p); this.app.touched?.();
+    if (this.pointers.size === 2 && this.mode === 'vessel') { this.tipFrom = [e.pointerId, p[0], this.tip]; return; }      // a second finger tips what the first one holds
     if (this.pointers.size > 1) { this.cancel(); this.mode = 'gesture'; this.gesture = null; return; }
     this.last = p; this.hover = p;
     if (this.app.locked() || e.button === 2 || e.altKey) { this.mode = e.shiftKey ? 'pan' : 'orbit'; return; }
@@ -72,8 +83,8 @@ export class Tools {
 
   move(e) {
     const p = this.local(e);
-    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (S.xray === '2' || ['punch', 'seal', 'pin', 'ball', 'blow', 'pour'].includes(S.tool)) this.app.wake(); return; }
-    this.pointers.set(e.pointerId, p); this.hover = p;
+    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (S.xray === '2' || ['punch', 'seal', 'pin', 'ball', 'blow', 'pour', 'food', 'smash'].includes(S.tool)) this.app.wake(); return; }
+    this.pointers.set(e.pointerId, p); if (this.mode === 'vessel' && this.tipFrom?.[0] === e.pointerId) { this.tilt(this.tipFrom[2] + (p[0] - this.tipFrom[1]) * 0.012); return; } this.hover = p;
     const c = this.app.camera, dx = p[0] - (this.last?.[0] ?? p[0]), dy = p[1] - (this.last?.[1] ?? p[1]);
     switch (this.mode) {
       case 'orbit': c.orbit(dx, dy); break;
@@ -87,8 +98,10 @@ export class Tools {
       case 'grab': this.app.send({ type: 'drag', p: this.atDepth(p, this.depth) }); break;
       case 'hold': case 'pinch': this.app.send({ type: 'body', do: 'drag', p: this.atDepth(p, this.depth) }); break;
       case 'push': this.press(p); break;
-      case 'cut': for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) this.slice(this.local(q)); break;
-      case 'line': this.lineEnd = p; break;
+      case 'cut': for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) this.snip(this.local(q)); break;
+      case 'line': case 'slice': this.lineEnd = p; break;
+      case 'piece': case 'strand': case 'vessel': this.cook('drag', { p: this.atDepth(p, this.depth) }); break;
+      case 'twirl': this.cook('twirl', { at: this.forkAt(p) }); break;
       case 'seal': this.brush(p); break;
       case 'blow': this.puff(p); break;
       case 'pour': this.stream(p); break;
@@ -98,10 +111,11 @@ export class Tools {
   }
 
   up(e, cancelled) {
-    if (!this.pointers.delete(e.pointerId)) return;
+    if (!this.pointers.delete(e.pointerId)) return; if (this.mode === 'vessel' && this.tipFrom?.[0] === e.pointerId) { this.tipFrom = null; return; }
     if (this.mode === 'gesture') { if (!this.pointers.size) this.mode = null; this.gesture = null; return; }
     if (this.mode === 'line' && !cancelled) this.path([this.lineStart, this.lineEnd], 1);
     if (this.mode === 'punch' && !cancelled) this.stamp(this.hover);
+    if (this.mode === 'slice' && !cancelled) this.carve(this.lineStart, this.lineEnd);
     if (this.tap && !cancelled && Math.hypot(this.hover[0] - this.tap[0], this.hover[1] - this.tap[1]) < 6) this.app.inspect(this.tap);
     this.cancel();
     if (e.pointerType !== 'mouse') this.hover = null;
@@ -110,6 +124,7 @@ export class Tools {
 
   cancel() {
     if (this.mode === 'grab') this.app.send({ type: 'drop' });
+    if (['piece', 'strand', 'vessel'].includes(this.mode)) this.cook('release'); if (this.mode === 'twirl') this.cook('twirl', { want: 'up' }); this.tipFrom = null;
     if (['hold', 'push', 'pinch'].includes(this.mode)) this.app.send({ type: 'body', do: 'release' });
     if (this.mode === 'blow') this.app.send({ type: 'blow', on: false });
     if (this.mode === 'pour') this.app.send({ type: 'pour', on: false });
@@ -121,18 +136,21 @@ export class Tools {
   wheel(e) {
     e.preventDefault();
     const d = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 30 : 1)));
+    if (this.mode === 'vessel') { this.tilt(this.tip + d * 0.0035); return; }
+    if (['piece', 'strand'].includes(this.mode)) { this.depth = Math.min(8, Math.max(0.1, this.depth * Math.exp(-d * 0.001))); this.cook('drag', { p: this.atDepth(this.last, this.depth) }); return; }
     if (['grab', 'hold', 'pinch'].includes(this.mode)) { const p = this.atDepth(this.last, (this.depth = Math.min(8, Math.max(0.2, this.depth * Math.exp(-d * 0.001))))); this.app.send(this.mode === 'grab' ? { type: 'drag', p } : { type: 'body', do: 'drag', p }); }
     else this.app.camera.zoom(Math.exp(d * 0.0014 * (e.ctrlKey ? 5 : 1)));
     this.app.wake();
   }
 
   // Double-click with the grab tool looks at that spot and focuses the lens there.
-  focus(e) { if (S.tool !== 'grab' && !this.app.locked()) return; const q = this.pickAny(this.local(e)); if (q) { this.app.camera.goal.target = q.p; this.app.wake(); } }
+  focus(e) { if (S.tool !== 'grab' && !this.app.locked()) return; const q = this.pickAll(this.local(e)); if (q) { this.app.camera.goal.target = q.p; this.app.wake(); } }
 
   // ---------------------------------------------------------------- tools
   grab(p) {
-    const q = this.pickAny(p);
+    const q = this.pickAll(p);
     if (!q) { this.mode = 'orbit'; return; }
+    if (q.kind) { if (q.kind === 'vessel' && q.fixed) { this.mode = 'orbit'; return; } this.mode = q.kind; this.depth = this.app.camera.depth(q.p); this.tip = 0; this.cook('grab', { piece: q.piece, vessel: q.vessel, strand: q.kind === 'strand', p: q.p }); this.app.held?.(q); return; }
     this.mode = q.body ? 'hold' : 'grab'; this.depth = this.app.camera.depth(q.p);
     this.app.send(q.body ? { type: 'body', do: 'hold', p: q.p } : { type: 'grab', p: q.p, r: S.grabSize });
   }
@@ -145,7 +163,7 @@ export class Tools {
   }
   inspect(p) { this.mode = 'orbit'; this.tap = p; }
   knife(p) { this.mode = 'cut'; this.app.send({ type: 'cutBegin', front: S.cutLayers === 'front' }); this.cutLast = p; this.trail.push({ p, t: performance.now(), start: true }); }
-  slice(p) {
+  snip(p) {
     const a = this.cutLast; if (!a || Math.hypot(p[0] - a[0], p[1] - a[1]) < 3) return;
     this.app.send({ type: 'cut', eye: this.app.camera.eye, a: this.ray(a), b: this.ray(p) });
     this.cutLast = p; this.trail.push({ p, t: performance.now() });
@@ -175,24 +193,69 @@ export class Tools {
   pin(p) { const q = this.pick(p); if (q) this.app.send({ type: 'pin', p: q.p, r: S.pinSize, mode: 0 }); else this.mode = 'orbit'; }
   blow(p) { this.mode = 'blow'; this.puff(p); }
   puff(p) { this.app.send({ type: 'blow', on: true, o: this.app.camera.eye, d: this.ray(p), speed: S.blowPower }); }
-  pour(p) { this.mode = 'pour'; const q = this.pickAny(p); this.depth = q ? this.app.camera.depth(q.p) : this.app.camera.depth(this.app.camera.now.target); this.stream(p); }
+  pour(p) { this.mode = 'pour'; const q = this.pickAll(p, true); this.depth = q ? this.app.camera.depth(q.p) : this.app.camera.depth(this.app.camera.now.target); this.stream(p); }
   // Follows the pointer at the depth where the stream started, so that crossing an edge does not make it jump.
   stream(p) {
-    const c = this.app.camera, at = this.atDepth(p, this.depth), r = S.pourSize; let pos, dir;
+    const c = this.app.camera, at = this.atDepth(p, this.depth), r = S.pourSize, small = this.app.food?.()?.small, v = small && this.pickVessel(p); let pos, dir;
     if (S.pourFrom === 'hose') {
       const eye = c.eye, side = scale(c.axes()[1], -0.16), from = add(add(eye, scale(this.ray(p), Math.min(0.5, c.now.dist * 0.3))), side), v = sub(at, from), t = Math.hypot(...v) / S.pourSpeed;
       v[1] += Math.min(0.5 * S.gravity * t * t, Math.hypot(...v)); pos = from; dir = normalize(v);
-    } else { pos = [at[0], Math.max(at[1], r + 0.02) + 0.3, at[2]]; dir = [0, -1, 0]; }
-    this.app.send({ type: 'pour', on: true, pos, dir, r, speed: S.pourSpeed });
+    } else { pos = v ? [v.pos[0], v.pos[1] + v.rim + 0.07, v.pos[2]] : [at[0], Math.max(at[1], r + 0.02) + (small ? 0.12 : 0.3), at[2]]; dir = [0, -1, 0]; }
+    this.app.send({ type: 'pour', on: true, pos, dir, r, speed: S.pourSpeed, liquid: S.pourLiquid === 'same' ? undefined : S.pourLiquid });
   }
   ball(p) {
-    const c = this.app.camera, d = this.ray(p), q = this.pickAny(p), eye = c.eye, start = add(eye, scale(d, Math.min(0.35 + S.ballSize, c.now.dist * 0.3)));
+    const c = this.app.camera, d = this.ray(p), q = this.pickAll(p, true), eye = c.eye, start = add(eye, scale(d, Math.min(0.35 + S.ballSize, c.now.dist * 0.3)));
     // aim up a little, so that gravity brings the ball onto the spot that was clicked
     const to = q ? q.p : add(eye, scale(d, c.now.dist)), t = Math.hypot(...sub(to, start)) / S.ballSpeed, v = scale(normalize(sub(to, start)), S.ballSpeed);
     v[1] += Math.min(0.5 * S.gravity * t, S.ballSpeed * 0.7);
     if (start[1] < S.ballSize) start[1] = S.ballSize + 0.01;
     this.app.send({ type: 'ball', pos: start, vel: v, r: S.ballSize, mass: S.ballMass, mat: ['lacquer', 'steel', 'brass', 'porcelain'][(this.balls = (this.balls || 0) + 1) % 4] });
   }
+
+  // -------------------------------------------------------------- kitchen
+  cook(act, o = {}) { this.app.send({ type: 'food', act, ...o }); }
+  // Glasses, bowls and what belongs to them (the handle of the jar) under a screen point.
+  pickVessel(p) {
+    const k = this.app.food?.(); if (!k?.solids || !k.tr) return null; const o = this.app.camera.eye, d = this.ray(p); let best = null, n = -1; const vessels = [];
+    k.solids.forEach((c, i) => {
+      const at = k.tr.subarray(i * 7, i * 7 + 3), quat = Array.from(k.tr.subarray(i * 7 + 3, i * 7 + 7)), inv = qinv(quat), lo = qrot(inv, sub(o, at)), ld = qrot(inv, d); let t = 1e9;
+      if (c.vessel) {
+        n++; const s = shapeOf(c.vessel); vessels.push({ vessel: n, id: c.vessel, pos: Array.from(at), rim: s.rim, R: s.inner[63], fixed: c.vessel === 'tin' || c.vessel === 'plate' }); const m = (this.lathes ||= new Map()).get(c.vessel) || latheMesh(c.vessel, 20); this.lathes.set(c.vessel, m);
+        const b = -(lo[0] * ld[0] + (lo[1] - s.H / 2) * ld[1] + lo[2] * ld[2]), e = [lo[0] + ld[0] * b, lo[1] - s.H / 2 + ld[1] * b, lo[2] + ld[2] * b]; if (Math.hypot(...e) > Math.hypot(s.R, s.H / 2) * 1.02) return;
+        const { pos: P, idx: T } = m; for (let q = 0; q < T.length; q += 3) t = Math.min(t, cross3(lo, ld, P, T[q] * 3, T[q + 1] * 3, T[q + 2] * 3));
+      } else if (c.on !== undefined && c.type === 1) {
+        let a = 0, b = 1e9; for (let x = 0; x < 3; x++) { const u = (-c.dims[x] - 0.004 - lo[x]) / (ld[x] || 1e-9), w = (c.dims[x] + 0.004 - lo[x]) / (ld[x] || 1e-9); a = Math.max(a, Math.min(u, w)); b = Math.min(b, Math.max(u, w)); } if (a < b) t = a;
+      }
+      if (t < (best?.t ?? 1e9)) best = { t, of: c.vessel ? n : c.on };
+    });
+    return best ? { kind: 'vessel', p: add(o, scale(d, best.t)), t: best.t, ...vessels[best.of] } : null;
+  }
+  // Whatever lies nearest: cloth, a person, food, a strand of spaghetti or a glass. `solid`: also the counter, if nothing else is hit.
+  pickAll(p, solid) {
+    const k = this.app.food?.(), o = this.app.camera.eye, d = this.ray(p); let q = this.pickAny(p);
+    if (k) {
+      const near = (h) => { if (h && (!q || h.t < q.t)) q = h; }, f = k.food.pick(o, d), s = k.food.pasta.pick(o, d), v = this.pickVessel(p);
+      if (f) near({ kind: 'piece', piece: f.piece, t: f.t, p: f.p || add(o, scale(d, f.t)) }); if (s) near({ kind: 'strand', t: s.t, p: s.p });
+      // food behind glass can be reached unless the glass is full of drink
+      if (v && !(q?.kind && q.t < v.t + v.R * 2.4 && !(k.read(v.vessel) > 25))) near(v);
+    }
+    if (!q && solid && d[1] < -0.02) { const t = -o[1] / d[1]; q = { t, p: add(o, scale(d, t)) }; } return q;
+  }
+  tilt(a) { this.tip = Math.max(-2.6, Math.min(2.6, a)); this.cook('drag', { tip: this.tip }); this.app.wake(); }
+  forkAt(p) { const d = this.ray(p), o = this.app.camera.eye, t = d[1] < -0.02 ? (0.035 - o[1]) / d[1] : 0; const q = add(o, scale(d, t)), r = Math.hypot(q[0], q[2]); return r > 0.07 ? [(q[0] * 0.07) / r, 0.03, (q[2] * 0.07) / r] : [q[0], 0.03, q[2]]; }
+  food(p) {
+    const v = this.pickVessel(p), q = this.pickAll(p, true), n = Math.round(S.foodCount), it = { food: S.food, prep: S.prep, n }; this.mode = 'serve';
+    if (v && !['plate', 'tin'].includes(v.id) && (!q || q.t >= v.t - 0.02 || q.kind === 'vessel')) { this.cook('serve', { ...it, vessel: v.vessel }); return; }
+    const at = q ? q.p : this.atDepth(p, this.app.camera.depth(this.app.camera.now.target)); this.cook('serve', { ...it, at: [at[0], Math.max(at[1], 0) + 0.05, at[2]] });
+  }
+  slice(p) { this.mode = 'slice'; this.lineStart = p; this.lineEnd = p; }
+  carve(a, b) { if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 8) { this.app.say?.('Drag a line across the food, then let go.'); return; } this.cook('cutting', { eye: this.app.camera.eye, a: this.ray(a), b: this.ray(b), n: Math.round(S.sliceCount), gap: S.sliceGap }); }
+  smash(p) {
+    const q = this.pickAll(p, true); if (!q || (q.kind === 'vessel' && !q.fixed)) { this.mode = 'orbit'; if (q) this.app.say?.('Not the glass. Aim at some food.'); return; } this.mode = 'serve'; let at = q.p;
+    if (q.kind === 'piece') { const s = this.app.food().food.slots.get(q.piece); if (s) at = [at[0] * 0.3 + s.at[0] * 0.7, Math.max(at[1], s.at[1] + s.rad * 0.8), at[2] * 0.3 + s.at[2] * 0.7]; }
+    this.cook('strike', { at, force: S.smashForce });
+  }
+  twirl(p) { if (this.app.camera.depth([0, 0.03, 0]) > 0) { this.mode = 'twirl'; this.cook('twirl', { at: this.forkAt(p), want: 'down', speed: S.twirlSpeed }); } }
 
   // -------------------------------------------------------------- overlay
   // Returns true while something on the overlay is still animating.
@@ -208,7 +271,13 @@ export class Tools {
     }
     const dash = (path) => { path(); g.setLineDash([]); g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.45)'; g.stroke(); path(); g.setLineDash([6, 5]); g.lineWidth = 1.6; g.strokeStyle = '#fff'; g.stroke(); g.setLineDash([]); };
     if (this.mode === 'line') dash(() => { g.beginPath(); g.moveTo(...this.lineStart); g.lineTo(...this.lineEnd); });
+    if (this.mode === 'slice') {
+      const [a, b] = [this.lineStart, this.lineEnd], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = Math.round(S.sliceCount), w = n > 1 ? this.span(S.sliceGap, { p: this.app.camera.now.target }) : 0, nx = -(b[1] - a[1]) / l, ny = (b[0] - a[0]) / l;
+      dash(() => { g.beginPath(); for (let i = 0; i < n; i++) { const o = (i - (n - 1) / 2) * w; g.moveTo(a[0] + nx * o, a[1] + ny * o); g.lineTo(b[0] + nx * o, b[1] + ny * o); } });
+    }
     const p = this.hover;
+    if (p && S.tool === 'food' && !this.mode) { const f = foodById(S.food), v = this.pickVessel(p); g.globalAlpha = 0.9; dash(() => { g.beginPath(); if (v) { const q = this.app.camera.project([v.pos[0], v.pos[1] + v.rim, v.pos[2]]), r = this.span(v.R, { p: v.pos }); g.ellipse(((q[0] + 1) / 2) * this.w, ((1 - q[1]) / 2) * this.h, r, r * 0.32, 0, 0, TAU); } else g.arc(...p, Math.max(6, this.span(f.R || 0.03, { p: this.app.camera.now.target })), 0, TAU); }); g.globalAlpha = 1; }
+    if (p && S.tool === 'smash' && !this.mode) dash(() => { g.beginPath(); g.arc(...p, Math.max(8, this.span(0.034, { p: this.app.camera.now.target })), 0, TAU); });
     if (p && S.tool === 'punch' && (!this.mode || this.mode === 'punch')) { const s = this.punchShape(p); g.globalAlpha = s.hit ? 1 : 0.35; dash(() => { g.beginPath(); s.pts.forEach((q, i) => (i ? g.lineTo(...q) : g.moveTo(...q))); }); g.globalAlpha = 1; }
     if (S.tool === 'seal') {
       const m = this.app.mesh(), E = m.edges, c = this.app.camera, at = (i) => { const q = c.project([m.P[i * 4], m.P[i * 4 + 1], m.P[i * 4 + 2]]); return q && [((q[0] + 1) / 2) * this.w, ((1 - q[1]) / 2) * this.h]; };

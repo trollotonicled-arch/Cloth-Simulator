@@ -101,8 +101,8 @@ export class FoodView {
       const P = s.pos, T = s.tri, W = new Float32Array(P.length); for (let v = 0; v < P.length; v += 3) { const w = this.place(i, [P[v], P[v + 1], P[v + 2]]); W[v] = w[0] - o[0]; W[v + 1] = w[1] - o[1]; W[v + 2] = w[2] - o[2]; }
       for (let t = 0; t < T.length; t += 3) {
         const A = T[t] * 3, B = T[t + 1] * 3, C = T[t + 2] * 3, ax = W[A], ay = W[A + 1], az = W[A + 2], ex = W[B] - ax, ey = W[B + 1] - ay, ez = W[B + 2] - az, fx = W[C] - ax, fy = W[C + 1] - ay, fz = W[C + 2] - az, px = d[1] * fz - d[2] * fy, py = d[2] * fx - d[0] * fz, pz = d[0] * fy - d[1] * fx, det = ex * px + ey * py + ez * pz; if (Math.abs(det) < 1e-14) continue;
-        const u = -(ax * px + ay * py + az * pz) / det; if (u < 0 || u > 1) continue; const qx = ez * ay - ey * az, qy = ex * az - ez * ax, qz = ey * ax - ex * ay, v = (d[0] * qx + d[1] * qy + d[2] * qz) / det; if (v < 0 || u + v > 1) continue;
-        const k = (fx * qx + fy * qy + fz * qz) / det; if (k > 0 && (!best || k < best.t)) best = { piece: i, t: k };
+        const u = -(ax * px + ay * py + az * pz) / det; if (u < 0 || u > 1) continue; const qx = ez * ay - ey * az, qy = ex * az - ez * ax, qz = ey * ax - ex * ay, v = -(d[0] * qx + d[1] * qy + d[2] * qz) / det; if (v < 0 || u + v > 1) continue;
+        const k = -(fx * qx + fy * qy + fz * qz) / det; if (k > 0 && (!best || k < best.t)) best = { piece: i, t: k };
       }
     }
     if (best) best.p = o.map((v, a) => v + d[a] * best.t); return best;

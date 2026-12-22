@@ -1,6 +1,6 @@
 # Cloth Simulator
 
-Real-time cloth, water and a living human body. Cut, tear, pin and blow on the cloth, pour water over it, slash a tank to let it all run out, and seal the cut again. Push, pinch and startle a person whose heart, lungs, nerves and body heat react, and look inside with layers, X-ray and slices. It runs in the browser with no dependencies: the physics is C compiled to WebAssembly, the picture is a custom WebGL2 renderer.
+Real-time cloth, water, food and a living human body. Cut, tear, pin and blow on the cloth, pour water over it, slash a tank to let it all run out, and seal the cut again. Push, pinch and startle a person whose heart, lungs, nerves and body heat react, and look inside with layers, X-ray and slices. In the kitchen, blend 75 foods with 69 liquids, slice and smash them, bake a cake and twirl spaghetti. It runs in the browser with no dependencies: the physics is C compiled to WebAssembly, the picture is a custom WebGL2 renderer.
 
 ![A sheer veil cut open to show the marble bust under it](docs/veil.jpg)
 
@@ -20,6 +20,12 @@ Real-time cloth, water and a living human body. Cut, tear, pin and blow on the c
 | ![Heart, lungs and organs of the chest and belly](docs/body-organs.jpg) | ![X-ray of a runner](docs/body-xray.jpg) |
 | ![A slice through the whole body](docs/body-scan.jpg) | ![A cape blowing from a person's shoulders](docs/body-cape.jpg) |
 
+| | |
+|---|---|
+| ![A berry smoothie running from the blender jar into a glass](docs/food-pour.jpg) | ![Cut fruit on a wooden board, seeds and segments showing](docs/food-fruit.jpg) |
+| ![A watermelon bursting under a mallet](docs/food-smash.jpg) | ![A slice taken out of a strawberry cake](docs/food-cake.jpg) |
+| ![Spaghetti hanging from a fork above a bowl](docs/food-spaghetti.jpg) | ![Fruit lying in a sagging linen cloth](docs/food-cloth.jpg) |
+
 ## Run it
 
 - **Quickest:** download `dist/cloth-simulator.html` and double-click it. Everything is in that one file.
@@ -37,26 +43,32 @@ It needs a browser with WebGL2 and WebAssembly SIMD: current Chrome, Edge, Firef
 | H | Punch | Cut out a circle, square, star or heart |
 | E | Seal | Brush along a cut or tear to close it, or seal everything at once. Open cuts are outlined, and pieces that fell off come back. |
 | P | Pin | Pin the cloth in place, or release a pin |
-| W | Pour water | Hold to pour from above or spray from the camera. Works in every scene. |
+| W | Pour | Hold to pour any of 69 liquids from above, or spray from the camera. Over a glass the stream goes straight in. Works in every scene. |
+| A | Add food | Click to drop a food there, or into a glass or the blender: whole, halved, sliced or in chunks |
+| D | Slice food | Drag a line, let go, and the knife makes one to twelve cuts along it |
+| Q | Smash | Bring a mallet down at 0.5 to 9 m/s |
+| Y | Twirl fork | Hold the fork in the spaghetti to wind it up, let go to lift it |
 | B | Blow | Hold to blow air |
 | T | Throw ball | Set its size, weight and speed |
 | J | Push | Press on the body. A light push makes the person step, a hard one topples them, and they get up again. |
 | K | Pinch | Take a fold of skin. The arm pulls away before the face shows it. |
 | L | Inspect | Click a part of the body to see its name and what it does |
 
-Grab also takes hold of an arm or a leg. `O` peels the body to its next layer.
+Grab also takes hold of an arm or a leg, a piece of food, a strand of spaghetti, or a glass, which tips when you scroll. `O` peels the body to its next layer.
 
 Right-drag, Alt-drag or two fingers always turn the view. `Z` undoes cuts and seals (12 levels), `Space` pauses, `.` steps, `S` slows time, `F` opens photo mode, `I` saves an image, `V` records video, `M` switches between rendered, stretch map, wireframe and clay. Press `?` for the full list.
 
 ## Presets and settings
 
+- **17 food scenes:** berry smoothie, green smoothie, chocolate milkshake, empty blender, pour and mix, chopping board, fruit to cut open, bread and cheese, watermelon and mallet, break some eggs, bake a cake, cut the cake, twirl spaghetti, snap dry spaghetti, cook spaghetti, fruit splash, fruit in a cloth
 - **11 person scenes:** living person, treadmill run, workout, anatomy explorer, heart and lungs, X-ray run, body scan, asleep under a blanket, cape in the wind, soft landing, dodge ball
 - **10 water scenes:** dam break, silk in water, water sling, water tank, cloth dam, wet drapery, hose and curtain, wave tank, fountain, red wine spill
 - **16 cloth scenes:** veiled bust, sphere drape, curtain, cutting frame, flag, tablecloth, wringing, falling layers, spinning ball, twirling skirt, storm sail, ball impact, trampoline, silk through a ring, steps, washing line
 - **21 fabrics,** each with its own physics and surface: cotton, linen, denim, canvas, jersey, terry, silk, satin, chiffon, velvet, lace, tulle, wool, corduroy, burlap, leather, ripstop nylon, latex, clear vinyl, gold lam&eacute;, paper
-- **9 liquids,** which differ in how they move as well as how they look: water, pool, sea, red wine, ink, milk, orange juice, honey, slime
+- **69 liquids,** which differ in how they move as well as how they look: waters, milks and creams, juices, coffee, tea and soft drinks, wine and beer, syrups, sauces and oils
+- **75 foods:** fruit, vegetables, bread and cakes, dairy, eggs, sweets and nuts, each solid all the way through
 - **13 prints,** or drop in your own picture
-- **8 lighting setups** and **8 conditions,** from still air to a gale, the Moon and underwater
+- **9 lighting setups** and **8 conditions,** from still air to a gale, the Moon and underwater
 - **5 climates** for the body, from a cold snap to a 4,500 m mountain, and 7 activities
 - **More than 100 settings** for the body, material, creasing, tearing, contact, water, wind, gravity, light, lens, colour and quality. Save them as named presets or copy them as a short code.
 
@@ -79,12 +91,19 @@ Right-drag, Alt-drag or two fingers always turn the view. `Z` undoes cuts and se
 - *Movement:* a jointed body with limited strength keeps its balance, walks, runs, falls and gets up. Its real skin is what cloth, balls, water and the floor touch, and the soft parts wobble.
 - *Anatomy:* 122 structures move with the body. The heart beats and the lungs fill in time with the model.
 
+**Food** (`solver/food.c`, `src/food/`). Food, cloth, glasses and liquids share the same small steps and push on each other.
+
+- *Pieces* are shapes with a real density, stiffness and strength. They squash, bruise, bounce, float or sink. A blow that goes beyond a food's strength cracks it; a blade divides the shape itself, and the cut face shows what is inside at that spot.
+- *The blender* chops pieces into smaller ones until they are fine enough to join the liquid with their own colour, thickness and weight. Every drop carries what it is made of, so colours mix as pigments do, oil floats, honey sinks, ice melts and chills, and milk froths.
+- *The cake* is a recipe first. Heat creeps in from the rim, gas and steam blow up the bubbles, egg and starch set, water leaves and the crust browns. Too little time leaves it raw, too much baking powder makes it sink.
+- *Spaghetti* is made of elastic rods that touch, rub and tangle. Dry it is as stiff as glass and snaps; in boiling water it swells, softens and sinks.
+
 **Renderer** (`src/render/`). Curved PN-triangle surfaces, procedural weaves down to the yarn, anisotropic and sheen reflection, light passing through thin cloth, loose threads on cut edges, soft shadows from the main light and from 8 to 24 lights sampled from the surroundings, reflections in the floor that include the water, clear film with water behind it, depth of field and film-style tone mapping. Water is a distance field built from the particles on the graphics card every frame; each view ray is refracted and reflected through it and through the glass, losing colour with depth, and light paths traced from the main light draw the caustics on everything underneath. Photo mode adds up hundreds of jittered frames for a clean still.
 
 ## Develop
 
 ```
-npm test               # solver, cutting, water, body and physiology tests
+npm test               # solver, cutting, water, food, body and physiology tests
 npm run test:ui        # drives the real page in Chromium (needs Playwright)
 npm run test:layers    # looks for flickering surfaces in every scene (needs Playwright)
 npm run build          # writes dist/cloth-simulator.html
@@ -102,6 +121,11 @@ npm run build:solver   # recompiles the C solver (needs clang with wasm32 and wa
 
 - The body is a simplified teaching model of a healthy adult. It is not medical advice, and its numbers are typical, not measured.
 - The body cannot be cut or injured. The cutting tools work on cloth and films.
+- Food tools are not offered in scenes with a person.
+- Cooking is sped up: 45 minutes in the oven pass in under a minute, nine minutes in the pot in a few seconds. Both speeds are shown or can be set.
+- Food numbers are typical values from tables, not measurements. The cake model says whether a recipe works, not how it tastes.
+- A blender grinds down to drops about 4 to 9 mm wide, so a smoothie has no pips or fibres. Spaghetti does not raise the water level when it goes in.
+- Undo puts cut or smashed food together again. It does not bring back spilled or blended drinks; restart the scene for that.
 - One person at a time. A person costs more than a cloth scene, so weak graphics cards need the lower quality settings.
 - Water costs more than cloth. The automatic mesh setting also picks how finely the water is divided; the Water tab can make it coarser or finer.
 - Water that meets very thin films breaks into drops about as large as its particles.

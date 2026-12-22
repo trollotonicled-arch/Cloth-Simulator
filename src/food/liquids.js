@@ -92,6 +92,9 @@ export const liquidById = (id) => LIQUIDS.find((l) => l.id === id) || LIQUIDS[0]
 export const absorbFor = (R, S) => ((1 - R) * (1 - R)) / (2 * R) * S;
 export const colourOf = (K, S) => K.map((k) => { const q = k / max(S, 1e-6); return max(0, 1 + q - Math.sqrt(q * q + 2 * q)); });
 
+// The colour of a layer of so many millimetres in front of white: what a drink looks like in a glass.
+export const inGlass = (K, S, mm = 16) => K.map((k) => { const s = max(S, 1e-4), a = 1 + k / s, b = Math.sqrt(max(a * a - 1, 1e-9)), c = b / Math.tanh(b * s * mm); return min(1, max(0, (1 - a + c) / (a - 1 + c))); });
+
 // The eight numbers a particle carries: absorption rgb and scattering, ln of the viscosity, density, froth, temperature.
 export function paintOf(l) {
   const c = hexToLinear(l.col).map((v) => min(0.985, max(0.004, v))), clear = c.map((v) => -log(v) / (l.clarity * 1000));

@@ -18,6 +18,12 @@ function bundle(entry) {
       return star ? `const ${star} = ${dep};` : `const {${list.replace(/(\w+)\s+as\s+(\w+)/g, '$1: $2')}} = ${dep};`;
     });
     src = src.replace(/^export\s+(async\s+function|function\*?|class|const|let)\s+(\w+)/gm, (_, kind, name) => { names.push(name); return `${kind} ${name}`; });
+    // export { a, b as c }; and export { a } from './file.js';
+    src = src.replace(/^export\s+\{([^}]*)\}(?:\s+from\s+'([^']+)')?;?/gm, (_, list, from) => {
+      const dep = from && visit(resolve(dirname(file), from));
+      for (const item of list.split(',').map((x) => x.trim()).filter(Boolean)) { const [name, as = name] = item.split(/\s+as\s+/); names.push(from ? `${as}: ${dep}.${name}` : as === name ? name : `${as}: ${name}`); }
+      return '';
+    });
     if (/^\s*(import|export)\s/m.test(src)) throw new Error(`Unsupported module syntax in ${file}`);
     src = src.replace(/import\.meta\.url/g, 'location.href');
     order.push(`// ---- ${relative(root, file)}\nconst ${id} = (() => {\n${src}\nreturn { ${names.join(', ')} };\n})();`);

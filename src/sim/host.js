@@ -50,7 +50,7 @@ export function createHost(post) {
     foodWas = sim.kitchen.active;
     post(msg, transfer);
   };
-  const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball, face, vessel, shape, kitchen, tint, color }) => ({ type, dims, pos, quat, mat, sdf, scale, ball, face, vessel, shape, kitchen, tint, color }));
+  const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball, face, vessel, shape, kitchen, tint, color, on }) => ({ type, dims, pos, quat, mat, sdf, scale, ball, face, vessel, shape, kitchen, tint, color, on }));
 
   const commands = {
     params: (m) => { if (m.paint) sim.scenePaint = m.paint; if (m.body) sim.setBody(m.body); sim.setParams(m.params); },

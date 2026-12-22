@@ -3,6 +3,9 @@ import { DEFAULTS } from '../sim/cloth.js';
 import { sceneById, SCENES } from '../sim/scenes.js';
 import { FABRICS, fabricById } from '../fabrics.js';
 import { ENVIRONMENTS, envById } from '../render/env.js';
+import { FOODS } from '../food/kinds.js';
+import { LIQUIDS } from '../food/liquids.js';
+import { RECIPE, CAKES, ICINGS } from '../food/cake.js';
 import { hexToHsl, hslToHex, hexToLinear } from '../math.js';
 
 export const PHYS_KEYS = Object.keys(DEFAULTS);
@@ -15,12 +18,17 @@ export const BODY_KEYS = ['bodySex', 'activity', 'bodyPace', 'tone', 'softness',
 export const BODY_LOOK_KEYS = ['skinTone', 'hairColor', 'eyeColor', 'wearColor', 'peel', 'showBones', 'showOrgans', 'showMuscles', 'showVessels', 'xray', 'xrayGain', 'section', 'cut'];
 const PERSON = { bodySex: 'm', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c' };
 const BODY = { bodyPace: 9, tone: 1, softness: 1, airTemp: 25, humidity: 45, altitude: 0, bodyClock: 10, followEyes: true, peel: 0, showBones: true, showOrgans: true, showMuscles: true, showVessels: true, xray: '0', xrayGain: 1, section: 'none', cut: 0.5 };
+// What the cook has in hand. None of it reaches the solver until a tool or a button is used.
+const COOK = { food: 'strawberry', prep: 'whole', foodCount: 1, tapMl: 120, blendSpeed: 0.7, sliceCount: 1, sliceGap: 0.008, smashForce: 4, twirlSpeed: 1.1 };
+const OVEN = { bakeTemp: 175, bakeTime: 45, bakePace: 60, flour: RECIPE.flour, sugar: RECIPE.sugar, butter: RECIPE.butter, eggs: RECIPE.eggs, cakeMilk: RECIPE.milk, powder: RECIPE.powder, cocoa: RECIPE.cocoa };
+export const recipe = () => ({ flour: S.flour, sugar: S.sugar, butter: S.butter, eggs: S.eggs, milk: S.cakeMilk, powder: S.powder, cocoa: S.cocoa });
 const AIR = ['windSpeed', 'windDir', 'windLift', 'gust', 'turb', 'turbScale'];
 
 export const S = {
   ...DEFAULTS,
   liquid: 'water', waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1, waterDetail: '1',
   ...PERSON, ...BODY, activity: 'stand', monitor: true, lensSize: 0.17, pushForce: 140, pinchSize: 0.022,
+  ...COOK, ...OVEN, kitchenCard: true, pourLiquid: 'same',
   scene: 'veil', fabric: 'chiffon', res: 'auto', keepLook: false,
   color: '#ece6da', color2: '#f7dcc3', color3: '#7a3a12', print: 'solid', printSize: 0.2, threadScale: 1,
   env: 'gallery', keyAz: 0, keyEl: 45, keyPower: 3, keySize: 6, ambient: 1,
@@ -56,22 +64,15 @@ export function applyEnv(id) {
 
 // Liquids set both how the water moves and how it looks. `clarity` is the depth in metres at which it reaches its colour.
 const FLUID = { viscosity: DEFAULTS.viscosity, tension: DEFAULTS.tension, waterWeight: 1, foamRate: DEFAULTS.foamRate, wallDrag: DEFAULTS.wallDrag, waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1 };
-export const LIQUIDS = [
-  { id: 'water', name: 'Water', set: {} },
-  { id: 'pool', name: 'Pool', set: { waterColor: '#3fbfd8', clarity: 0.7, caustics: 1.4 } },
-  { id: 'sea', name: 'Sea', set: { waterColor: '#1d7480', clarity: 0.45, cloudy: 0.16, scatterColor: '#3c9c9a', foam: 1.8, foamRate: 11 } },
-  { id: 'wine', name: 'Red wine', set: { waterColor: '#6a0c18', clarity: 0.022, cloudy: 0.3, scatterColor: '#7a0a18', foam: 0.35, foamColor: '#d9a0a4', caustics: 0.8 } },
-  { id: 'ink', name: 'Ink', set: { waterColor: '#141c52', clarity: 0.012, foam: 0.15, foamColor: '#8a90c8', caustics: 0.4 } },
-  { id: 'milk', name: 'Milk', set: { waterColor: '#fff4e2', clarity: 0.3, ior: 1.35, cloudy: 0.88, scatterColor: '#f7f1e6', foam: 0.5, viscosity: 3, caustics: 0 } },
-  { id: 'juice', name: 'Orange juice', set: { waterColor: '#ff9d1e', clarity: 0.05, ior: 1.35, cloudy: 0.62, scatterColor: '#ff9320', foam: 0.8, foamColor: '#ffd9a0', viscosity: 2.5, caustics: 0.3 } },
-  { id: 'honey', name: 'Honey', set: { waterColor: '#f0a62e', clarity: 0.055, ior: 1.49, cloudy: 0.12, scatterColor: '#d98a1c', foam: 0, viscosity: 90, wallDrag: 0.7, tension: 40, waterWeight: 1.4, caustics: 0.8 } },
-  { id: 'slime', name: 'Slime', set: { waterColor: '#5cdc2a', clarity: 0.045, ior: 1.42, cloudy: 0.4, scatterColor: '#59d42c', foam: 0, viscosity: 60, wallDrag: 0.45, tension: 45, caustics: 0.5 } },
-];
+export { LIQUIDS };
 export function applyLiquid(id) { const l = LIQUIDS.find((x) => x.id === id) || LIQUIDS[0]; put({ ...FLUID, ...l.set, liquid: l.id }); }
 const FLOW = ['waterLevel', 'seep', 'absorb', 'dryTime', 'clothDrag', 'cling', 'soak', 'waves', 'wavePeriod', 'flow', 'floorLife', 'friction'];
 
+// Glasses and grapes need a thinner stream and a smaller ball than a flag does.
+const SMALL = { pourSize: 0.006, pourSpeed: 0.9, ballSize: 0.022, ballMass: 0.06, ballSpeed: 3 }, LARGE = Object.fromEntries(Object.keys(SMALL).map((k) => [k, S[k]]));
 export function applyScene(id) {
-  const c = sceneById(id);
+  const c = sceneById(id), was = sceneById(S.scene);
+  if (!!c.food !== !!was.food) put(c.food ? SMALL : LARGE);
   put({ scene: c.id });
   if (!S.keepLook) {
     applyFabric(c.fabric);
@@ -87,6 +88,8 @@ export function applyScene(id) {
     windSpeed: w.speed || 0, windDir: w.dir || 0, windLift: 0, gust: w.gust ?? DEFAULTS.gust, turb: w.turb ?? 0, turbScale: DEFAULTS.turbScale, ...(c.params || {}),
   });
   if (c.ball) put(c.ball);
+  if (c.oven) put(OVEN);
+  if (c.food && c.set && !S.keepLook) put(c.set);
   if (c.person) {
     const set = { ...PERSON, ...BODY, activity: c.person.activity, ...c.set };
     for (const k in PERSON) if (touched.has(k)) delete set[k];      // choices about the person survive a change of scene
@@ -103,10 +106,13 @@ export const CLIMATES = [
   { id: 'peak', name: 'High mountain', set: { airTemp: 8, humidity: 40, altitude: 4500 } },
 ];
 export const applyClimate = (c) => put(c.set);
+export const applyCake = (c) => { const { milk, ...r } = c.recipe; put({ ...r, cakeMilk: milk, bakeTemp: c.temp }); };
+export { CAKES, ICINGS, FOODS };
 export const ACTIVITIES = [['stand', 'Stand'], ['walk', 'Walk or run'], ['squat', 'Squats'], ['jacks', 'Jumping jacks'], ['stretch', 'Stretch'], ['lie', 'Lie down'], ['sleep', 'Sleep']];
 export const hasPerson = () => !!sceneById(S.scene).person;
 // Tools that have something to work on in this scene.
-export const sceneTools = () => { const c = sceneById(S.scene), cloth = !(c.dry && c.person); return TOOLS.filter((t) => (t.body ? !!c.person : t.cloth ? cloth : true)); };
+export const sceneTools = () => { const c = sceneById(S.scene), cloth = !(c.dry && (c.person || c.food)); return TOOLS.filter((t) => (t.body ? !!c.person : t.cloth ? cloth : t.food ? !c.person && t.food(c) : true)); };
+export const hasFood = () => !!sceneById(S.scene).food;
 
 export const CONDITIONS = [
   { id: 'still', name: 'Still air', set: { gravity: 9.81, damp: 0.12, windSpeed: 0, gust: 0.5, turb: 0 } },
@@ -121,6 +127,7 @@ export const CONDITIONS = [
 export const applyCondition = (c) => put({ windLift: 0, ...c.set });
 
 export function randomise() {
+  if (sceneById(S.scene).food && sceneById(S.scene).dry) { const e = ENVIRONMENTS.filter((x) => x.id !== S.env); applyEnv(e[(Math.random() * e.length) | 0].id); return; }
   const pick = (a) => a[(Math.random() * a.length) | 0], f = pick(FABRICS);
   applyFabric(f.id); S.view = '0';
   const h = Math.random(), s = 0.25 + Math.random() * 0.5, l = 0.25 + Math.random() * 0.45;
@@ -155,8 +162,10 @@ const clean = (o) => {
   if (r.scene && !SCENES.some((x) => x.id === r.scene)) delete r.scene;
   if (r.fabric && !FABRICS.some((x) => x.id === r.fabric)) delete r.fabric;
   if (r.liquid && !LIQUIDS.some((x) => x.id === r.liquid)) delete r.liquid;
+  if (r.pourLiquid && r.pourLiquid !== 'same' && !LIQUIDS.some((x) => x.id === r.pourLiquid)) delete r.pourLiquid;
+  if (r.food && !FOODS.some((x) => x.id === r.food)) delete r.food;
   if (r.env && !ENVIRONMENTS.some((x) => x.id === r.env)) delete r.env;
-  for (const [k, l] of [['bodySex', ['m', 'f']], ['activity', ACTIVITIES.map((a) => a[0])], ['xray', ['0', '1', '2']], ['section', ['none', 'sagittal', 'axial', 'coronal']]]) if (k in r && !l.includes(r[k])) delete r[k];
+  for (const [k, l] of [['bodySex', ['m', 'f']], ['activity', ACTIVITIES.map((a) => a[0])], ['xray', ['0', '1', '2']], ['section', ['none', 'sagittal', 'axial', 'coronal']], ['prep', PREPS.map((p) => p[0])]]) if (k in r && !l.includes(r[k])) delete r[k];
   if (r.print === 'image') r.print = 'solid';      // an uploaded picture is not part of the settings
   return r;
 };
@@ -191,6 +200,7 @@ export function decode(code) {
 }
 
 // --------------------------------------------------------------- controls
+export const PREPS = [['whole', 'Whole'], ['halves', 'Halves'], ['slices', 'Slices'], ['chunks', 'Chunks']];
 const sl = (k, label, min, max, o = {}) => ({ t: 'slider', k, label, min, max, ...o });
 const tg = (k, label, tip) => ({ t: 'toggle', k, label, tip });
 const se = (k, label, opts, tip) => ({ t: 'select', k, label, opts, tip });
@@ -260,6 +270,19 @@ export const TABS = [
     ] },
     { person: true, custom: 'bodynote' },
   ] },
+  { id: 'food', name: 'Food', sections: [
+    { title: 'Blender', when: (c) => c.blender, custom: 'blender' },
+    { title: 'Cake', when: (c) => c.oven, custom: 'cakes', items: [
+      sl('flour', 'Flour', 60, 400, { unit: 'g', step: 5, dp: 0 }), sl('sugar', 'Sugar', 0, 400, { unit: 'g', step: 5, dp: 0 }), sl('butter', 'Butter', 0, 350, { unit: 'g', step: 5, dp: 0 }), sl('eggs', 'Eggs', 0, 8, { step: 1, dp: 0 }),
+      sl('cakeMilk', 'Milk', 0, 200, { unit: 'ml', step: 5, dp: 0 }), sl('powder', 'Baking powder', 0, 30, { unit: 'g', step: 0.5, dp: 1, tip: 'Makes the gas that lifts the cake. Too much, and it rises fast, then falls in.' }), sl('cocoa', 'Cocoa', 0, 90, { unit: 'g', step: 1, dp: 0 }),
+    ] },
+    { title: 'Oven', when: (c) => c.oven, custom: 'oven', items: [
+      sl('bakeTemp', 'Temperature', 90, 280, { unit: '\u00b0C', step: 5, dp: 0 }), sl('bakeTime', 'Baking time', 5, 120, { unit: 'min', step: 1, dp: 0 }), sl('bakePace', 'Minutes pass at', 10, 240, { log: true, unit: '\u00d7', dp: 0, tip: 'At 60 a minute in the oven takes one second.' }),
+    ] },
+    { title: 'Icing', when: (c) => c.oven, custom: 'icing' },
+    { custom: 'larder' },
+    { items: [tg('kitchenCard', 'Show the kitchen card')] },
+  ] },
   { id: 'water', name: 'Water', sections: [
     { title: 'Liquid', custom: 'liquids', items: [
       sl('viscosity', 'Thickness', 0, 200, { step: 0.1, dp: 1, tip: 'Low is water, high is honey.', curve: 3 }), sl('tension', 'Surface tension', 0, 90, { dp: 0, tip: 'Holds drops and streams together.' }), sl('wallDrag', 'Sticks to objects', 0, 1, { tip: 'Slows the liquid where it touches glass, the floor and other objects.' }),
@@ -311,22 +334,27 @@ export const TABS = [
 ];
 
 const layers = se('cutLayers', 'Cuts', [['all', 'Every layer'], ['front', 'Front layer']]);
+const thing = () => { const c = sceneById(S.scene); return c.person ? 'an arm or leg' : c.food ? 'food, a glass or a strand' : 'cloth'; };
 export const TOOLS = [
-  { id: 'grab', key: 'G', name: 'Grab', hint: 'Drag cloth, or an arm or leg, to pull it. Drag the background to look around.', items: [sl('grabSize', 'Grip size', 0.012, 0.25, { log: true, unit: 'cm', scale: 100, dp: 1 })] },
+  { id: 'grab', key: 'G', name: 'Grab', get hint() { return `Drag ${thing()} to ${hasFood() ? 'move it. Scroll while you hold a glass to tip it' : 'pull it'}. Drag the background to look around.`; }, items: [sl('grabSize', 'Grip size', 0.012, 0.25, { log: true, unit: 'cm', scale: 100, dp: 1, when: () => !(sceneById(S.scene).food && sceneById(S.scene).dry) })] },
+  { id: 'food', key: 'A', name: 'Add food', food: () => true, hint: 'Click where the food should drop. Click a glass or the blender to drop it in. Pick the food in the Food tab.', items: [se('food', 'Food', FOODS.map((f) => [f.id, f.name])), se('prep', 'As', PREPS), sl('foodCount', 'Pieces', 1, 12, { step: 1, dp: 0 })] },
+  { id: 'slice', key: 'D', name: 'Slice food', food: () => true, hint: 'Drag a line across the food and let go. The knife makes as many cuts as you set.', items: [sl('sliceCount', 'Cuts', 1, 12, { step: 1, dp: 0 }), sl('sliceGap', 'Slice width', 0.003, 0.03, { log: true, unit: 'mm', scale: 1000, dp: 0, when: (s) => s.sliceCount > 1 })] },
+  { id: 'smash', key: 'Q', name: 'Smash', food: (c) => c.food, hint: 'Click some food to bring the mallet down on it.', items: [sl('smashForce', 'Speed', 0.5, 9, { unit: 'm/s', dp: 1 })] },
+  { id: 'twirl', key: 'Y', name: 'Twirl fork', food: (c) => c.id === 'spaghetti', hint: 'Hold the fork in the pasta to wind it up. Let go to lift it.', items: [sl('twirlSpeed', 'Turns', 0.3, 2.5, { unit: '/s', dp: 1 })] },
   { id: 'knife', key: 'C', cloth: true, name: 'Cut', hint: 'Drag across the cloth to cut it. Right-drag or use two fingers to look around.', items: [layers] },
   { id: 'line', key: 'X', cloth: true, name: 'Straight cut', hint: 'Drag a line and let go to cut along it.', items: [layers] },
   { id: 'punch', key: 'H', cloth: true, name: 'Punch', hint: 'Click to cut a shape out of the cloth.', items: [se('shape', 'Shape', [['circle', 'Circle'], ['square', 'Square'], ['star', 'Star'], ['heart', 'Heart']]), sl('punchSize', 'Size', 0.025, 0.4, { log: true, unit: 'cm', scale: 200, dp: 0 }), layers] },
   { id: 'seal', key: 'E', cloth: true, name: 'Seal', hint: 'Brush along a cut to close it again. Open cuts are outlined.', items: [sl('sealSize', 'Brush', 0.01, 0.12, { log: true, unit: 'cm', scale: 200, dp: 0 }), bt('Seal every cut', 'sealAll')] },
   { id: 'pin', key: 'P', cloth: true, name: 'Pin', hint: 'Click the cloth to pin it in place, or click a pin to release it.', items: [sl('pinSize', 'Pin size', 0.008, 0.2, { log: true, unit: 'cm', scale: 100, dp: 1 }), bt('Release all pins', 'unpinAll')] },
-  { id: 'pour', key: 'W', name: 'Pour water', hint: 'Hold to pour water. It works in every scene.', items: [se('pourFrom', 'From', [['above', 'Above'], ['hose', 'The camera']]), sl('pourSize', 'Width', 0.008, 0.05, { log: true, unit: 'cm', scale: 200, dp: 1 }), sl('pourSpeed', 'Speed', 0.3, 7, { log: true, unit: 'm/s', dp: 1 }), bt('Drain', 'drain')] },
+  { id: 'pour', key: 'W', name: 'Pour', hint: 'Hold to pour. Over a glass the stream goes straight in. It works in every scene.', items: [se('pourLiquid', 'Liquid', [['same', 'Same as the scene'], ...LIQUIDS.map((l) => [l.id, l.name])]), se('pourFrom', 'From', [['above', 'Above'], ['hose', 'The camera']]), sl('pourSize', 'Width', 0.003, 0.05, { log: true, unit: 'cm', scale: 200, dp: 1 }), sl('pourSpeed', 'Speed', 0.3, 7, { log: true, unit: 'm/s', dp: 1 }), bt('Drain', 'drain')] },
   { id: 'blow', key: 'B', name: 'Blow', hint: 'Hold to blow air.', items: [sl('blowPower', 'Strength', 3, 60, { log: true, unit: 'm/s', dp: 0 })] },
   { id: 'push', key: 'J', name: 'Push', body: true, hint: 'Press on the body. Hold and drag to lean on it.', items: [sl('pushForce', 'Force', 20, 600, { log: true, unit: 'N', dp: 0 })] },
   { id: 'pinch', key: 'K', name: 'Pinch', body: true, hint: 'Pinch a fold of skin and pull. The nearest limb pulls away.', items: [sl('pinchSize', 'Fold', 0.012, 0.04, { log: true, unit: 'cm', scale: 200, dp: 1 })] },
   { id: 'inspect', key: 'L', name: 'Inspect', body: true, hint: 'Click a structure to see what it is. Drag to look around.', items: [sl('peel', 'Layers', 0, 4, { dp: 1, tip: '0 skin, 1 muscles, 2 vessels, 3 organs, 4 bones', when: (s) => s.section === 'none' }), CUT] },
-  { id: 'ball', key: 'T', name: 'Throw ball', hint: 'Click to throw a ball at that spot.', items: [sl('ballSize', 'Size', 0.03, 0.22, { log: true, unit: 'cm', scale: 200, dp: 0 }), sl('ballMass', 'Weight', 0.05, 30, { log: true, unit: 'kg', dp: 1 }), sl('ballSpeed', 'Speed', 1, 14, { unit: 'm/s', dp: 0 })] },
+  { id: 'ball', key: 'T', name: 'Throw ball', hint: 'Click to throw a ball at that spot.', items: [sl('ballSize', 'Size', 0.015, 0.22, { log: true, unit: 'cm', scale: 200, dp: 0 }), sl('ballMass', 'Weight', 0.01, 30, { log: true, unit: 'kg', dp: 1 }), sl('ballSpeed', 'Speed', 1, 14, { unit: 'm/s', dp: 0 })] },
 ];
 
 // What the person in the scene needs to know: how to live, and how to look.
-export const LIGHT_LEVEL = { night: 0.12, void: 0.2, window: 0.5, gallery: 0.55, studio: 0.6, sunset: 0.75, overcast: 0.95, day: 1.1 };
+export const LIGHT_LEVEL = { kitchen: 0.85, night: 0.12, void: 0.2, window: 0.5, gallery: 0.55, studio: 0.6, sunset: 0.75, overcast: 0.95, day: 1.1 };
 export const bodyParams = () => ({ sex: S.bodySex, activity: S.activity, pace: S.bodyPace, tone: S.tone, soft: S.softness, airTemp: S.airTemp, humidity: S.humidity, altitude: S.altitude, bodyClock: S.bodyClock, follow: S.followEyes, frozen: S.section !== 'none', light: (LIGHT_LEVEL[S.env] ?? 0.6) * S.ambient });
 export const bodyLook = () => ({ tone: S.skinTone, hair: S.hairColor, iris: S.eyeColor, cloth: S.wearColor, peel: S.peel, xray: +S.xray, gain: S.xrayGain, section: S.section, cut: S.cut, classes: [S.showBones, S.showOrgans, S.showMuscles, S.showVessels, S.showOrgans].map(Number) });

@@ -3,12 +3,14 @@ import { Renderer } from './render/renderer.js';
 import { createHost } from './sim/host.js';
 import { sceneById } from './sim/scenes.js';
 import { fabricById } from './fabrics.js';
-import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, LIQUID_KEYS, BODY_KEYS, BODY_LOOK_KEYS, LIQUIDS, TOOLS, touch, hasPerson, sceneTools, applyClimate, applyScene, pickFabric, applyFabric, applyEnv, applyCondition, applyLiquid, randomise, buildLook, params, restore, saveState, loadState, encode, decode, bodyParams, bodyLook } from './ui/settings.js';
+import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, LIQUID_KEYS, BODY_KEYS, BODY_LOOK_KEYS, LIQUIDS, TOOLS, touch, hasPerson, sceneTools, applyClimate, applyScene, applyCake, recipe, pickFabric, applyFabric, applyEnv, applyCondition, applyLiquid, randomise, buildLook, params, restore, saveState, loadState, encode, decode, bodyParams, bodyLook } from './ui/settings.js';
 import { Panel, h } from './ui/panel.js';
 import { OrbitCamera } from './ui/camera.js';
 import { Tools } from './ui/tools.js';
 import { ICONS } from './ui/icons.js';
 import { Monitor } from './ui/monitor.js';
+import { KitchenCard } from './ui/kitchen.js';
+import { liquidById, paintOf } from './food/liquids.js';
 import { BodyData } from './body/data.js';
 import { clamp } from './math.js';
 
@@ -18,12 +20,13 @@ const phone = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, in
 const PHYS = new Set(PHYS_KEYS), LOOK = new Set([...LOOK_KEYS, 'printWhole']), LIGHT = new Set(LIGHT_KEYS), LIQUID = new Set(LIQUID_KEYS), BODY = new Set(BODY_KEYS), BODYLOOK = new Set(BODY_LOOK_KEYS);
 
 const camera = new OrbitCamera();
-let renderer, panel, tools, host, monitor;
+let renderer, panel, tools, host, monitor, card;
 let mesh = { P: null, tri: null, nt: 0, pins: [] }, current = null, spare = null, spareWater = null;       // `current` is on screen, `spare` goes back to the solver
 let busy = false, loading = true, force = false, acc = 0, dirty = true, paramsDirty = true, lookDirty = true, lightDirty = true, liquidDirty = true;
 let stats = null, simMs = 0, undoCount = 0;
-const auto = { dry: phone ? 80 : 128, wet: phone ? 80 : 128 }, probed = {};      // mesh resolution picked for this processor, with and without water
+const auto = { dry: phone ? 80 : 128, wet: phone ? 80 : 128, food: phone ? 72 : 104 }, probed = {};      // mesh resolution picked for this processor, with and without water
 let person = null, spareBody = null, bodyAssets = null, bodySent = {}, bodyLookDirty = true, part = null;      // the person on screen, their buffer on its way back, and the loaded model
+let info = null, table = { solids: null, tr: null }, mixT = 0;      // what the kitchen reports, and where its glasses stand
 let photo = false, photoDone = 0, uploaded = null, saveSoon = 0;
 
 // ------------------------------------------------------------------ solver
@@ -53,13 +56,14 @@ function receive(m) {
     case 'frame': {
       busy = false; force = false;
       const n = m.nv * 4, f = new Float32Array(m.buf);
-      if (m.solids) renderer.setSolids(m.solids);
+      if (m.solids) { renderer.setSolids(m.solids); table.solids = m.solids; } table.tr = m.tr;
       if (m.topo) { renderer.setTopology(m.topo); mesh.tri = m.topo.tri; mesh.edges = m.topo.edges; mesh.nt = m.topo.tri.length / 3; }
       if (m.pins) mesh.pins = m.pins;
       renderer.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box, m.spacing);
       mesh.P = f; renderer.moveSolids(m.tr);
       if (m.water) { renderer.setWater(m.water); spareWater = m.water.buf; }
       if (m.body !== undefined) { spareBody = person?.buf || null; person = m.body; renderer.body.setFrame(person); if (person) { monitor.feed(person); bodyEvents(person); } }
+      if (m.food !== undefined) { renderer.setFood(m.food); info = m.food ? m.food.info : null; if (info && !loading) card.feed(info); }
       if (current) spare = current;
       current = m.buf;
       if (m.stats.steps) simMs += (m.stats.ms / m.stats.steps - simMs) * 0.1;
@@ -69,13 +73,17 @@ function receive(m) {
     }
     case 'loaded':
       // On the first load, lower the mesh resolution if this processor cannot keep up.
-      if (S.res === 'auto' && m.nv && !probed[kind()]) {
+      if (S.res === 'auto' && kind() === 'food' && !probed.food) {
+        probed.food = true; const want = clamp(Math.round((m.res * Math.sqrt(clamp(9 / m.ms, 0.12, 1.6))) / 8) * 8, 72, phone ? 88 : 128);
+        if (want < m.res * 0.93 || want > m.res * 1.1) { auto.food = want; startScene(false); break; }
+      }
+      if (S.res === 'auto' && m.nv && kind() !== 'food' && !probed[kind()]) {
         const k = kind(), wet = k === 'wet'; probed[k] = true;
         const fit = Math.round((m.res * Math.sqrt(clamp((wet ? 13 : 8.5) / m.ms, 0.12, 1.6))) / 8) * 8, want = clamp(fit, wet ? 72 : 56, phone ? 104 : wet ? 128 : 144);
         if (!probed[wet ? 'dry' : 'wet']) auto[wet ? 'dry' : 'wet'] = Math.min(auto.dry, want + (wet ? 24 : 0));
         if (want < m.res * 0.93 || want > m.res * 1.1) { auto[k] = want; startScene(false); break; }
       }
-      simMs = m.ms; loading = false; acc = 0; $('loading').classList.add('done'); wake(); break;
+      simMs = m.ms; loading = false; acc = 0; $('loading').classList.add('done'); if (sceneById(S.scene).oven && sceneById(S.scene).id === 'bake' && JSON.stringify(recipe()) !== JSON.stringify(info?.oven?.recipe)) kitchenDo('batter', { recipe: recipe() }); wake(); break;
     case 'sealed': if (!m.n) hint(m.all ? 'There is no open cut to seal.' : 'No open cut under the brush.', 2600); else if (S.paused) hint('The cut closes as soon as the scene plays.', 3200); break;
     case 'idle': busy = false; force = false; break;
     case 'error': busy = false; loading = false; console.error(m.message); $('loading').classList.add('done'); hint('The solver hit an error. Reset the scene to carry on.'); break;
@@ -85,7 +93,18 @@ function receive(m) {
 const send = (m, t) => { host(m, t); if (m.type !== 'params') force = true; wake(); };
 const wake = () => { dirty = true; };
 
-const kind = () => (sceneById(S.scene).wet ? 'wet' : 'dry');
+const kind = () => { const c = sceneById(S.scene); return c.food ? 'food' : c.wet ? 'wet' : 'dry'; };
+const paint = () => paintOf(liquidById(S.liquid));
+
+// ----------------------------------------------------------------- kitchen
+const kitchenDo = (act, o = {}) => send({ type: 'food', act, ...o });
+const cardShown = () => { const c = sceneById(S.scene); card.root.hidden = !c.food || !S.kitchenCard; };
+// A food from the list goes into the picked glass, or drops onto the middle of what is in view.
+function serve() {
+  const o = { food: S.food, prep: S.prep, n: Math.round(S.foodCount) }, c = sceneById(S.scene); if (info?.read.length && !c.oven) { kitchenDo('serve', { ...o, vessel: card.target }); return; }
+  const t = camera.now.target, a = Math.random() * 6.3, r = c.food ? 0.03 : 0.1; kitchenDo('serve', { ...o, at: [t[0] + Math.cos(a) * r, c.food ? t[1] + 0.2 : t[1] + (current && !c.dry ? 0.9 : 0.4), t[2] + Math.sin(a) * r] });
+}
+function tap(id) { if (info?.read.length && !sceneById(S.scene).oven) kitchenDo('tap', { vessel: card.target, liquid: id, ml: S.tapMl }); else { setTool('pour', true); hint(`Hold over the picture to pour ${liquidById(id).name.toLowerCase()}.`); } }
 
 // ------------------------------------------------------------------ person
 const asset = (name) => fetch(globalThis.CLOTH_ASSETS?.[name] || new URL(`../assets/${name}`, import.meta.url)).then((r) => { if (!r.ok) throw new Error(`${name}: ${r.status}`); return r; });
@@ -115,14 +134,21 @@ function inspect(p) {
   const i = renderer.body.pick(p[0] / tools.w, 1 - p[1] / tools.h); showPart(i >= 0 ? i : S.peel < 1 && tools.pickBody(p) ? -2 : null); if (S.peel < 0.05) hint('Move the Layers slider to look beneath the skin.', 3200);
 }
 
-const titleOf = () => { const c = sceneById(S.scene); if (c.person && c.dry) return c.name; const f = fabricById(S.fabric).name.toLowerCase(), l = LIQUIDS.find((x) => x.id === S.liquid).name.toLowerCase(); return `${c.name}, ${!c.wet ? f : c.dry ? l : `${f} and ${l}`}`; };
+const titleOf = () => { const c = sceneById(S.scene); if ((c.person || c.food) && c.dry) return c.name; const f = fabricById(S.fabric).name.toLowerCase(), l = LIQUIDS.find((x) => x.id === S.liquid).name.toLowerCase(); return `${c.name}, ${!c.wet ? f : c.dry ? l : `${f} and ${l}`}`; };
+// A kitchen has to fit between the toolbar and the open card: step back if it is too wide, and centre it there.
+function beside(c) {
+  const v = canvas.getBoundingClientRect(), q = c.cam; if (!c.food || !v.width) return q;
+  const bar = $('tools').getBoundingClientRect(), k = $('kitchen'), open = S.kitchenCard && !k.classList.contains('folded'), h = v.height / 2, right = open ? k.getBoundingClientRect().left || v.right - 276 : v.right;
+  const l = (bar.width ? bar.right : v.left) + 10 - v.left, r = right - 10 - v.left, [x0, x1] = q.span, portrait = clamp((1.12 * v.height) / v.width, 1, 1.9), m = clamp((x1 - x0) / ((r - l) / h) / portrait, 1, 1.7), a = (q.az * Math.PI) / 180, dist = q.dist * m;
+  const t = Math.tan((S.fov * Math.PI) / 360) * dist * portrait, off = ((x0 + x1) / 2 / m / portrait - ((l + r) / 2 - v.width / 2) / h) * t; return { ...q, dist, target: [q.target[0] + Math.cos(a) * off, q.target[1] - 0.025 * dist, q.target[2] - Math.sin(a) * off] };
+}
 function startScene(snap) {
   const c = sceneById(S.scene), token = ++starting;
   loading = true; mesh.pins = []; stats = null; renderer.samples = 0;
-  if (snap !== undefined) camera.set(c.cam, snap);
-  paramsDirty = false; showPart(null); monitor.clear(); monitor.root.hidden = !c.person || !S.monitor;
+  paramsDirty = false; showPart(null); monitor.clear(); monitor.root.hidden = !c.person || !S.monitor; info = null; table = { solids: null, tr: null }; card.clear(c); cardShown();
+  if (snap !== undefined) camera.set(beside(c), snap);
   $('subtitle').textContent = titleOf();
-  const load = () => host({ type: 'load', scene: c.id, res: S.res === 'auto' ? auto[kind()] : S.res, detail: +S.waterDetail || 1, params: params(), body: c.person ? bodyParams() : undefined, warm: 6 });
+  const load = () => host({ type: 'load', scene: c.id, res: S.res === 'auto' ? auto[kind()] : S.res, detail: +S.waterDetail || 1, params: params(), paint: paint(), body: c.person ? bodyParams() : undefined, warm: 6 });
   if (!c.person) { load(); return; }
   if (!bodyAssets) { $('loadtext').textContent = 'Preparing the body'; $('loading').classList.remove('done'); }
   loadBody().then(() => {
@@ -138,6 +164,10 @@ function changed(k) {
   if (LOOK.has(k)) lookDirty = true;
   if (LIGHT.has(k)) lightDirty = true;
   if (LIQUID.has(k)) liquidDirty = lookDirty = true;
+  if (k === 'kitchenCard') cardShown();
+  if (k === 'blendSpeed' && info?.blender?.on) kitchenDo('blend', { speed: S.blendSpeed });
+  if (k === 'bakeTemp' || k === 'bakeTime' || k === 'bakePace') { if (info?.oven?.hot) kitchenDo('bake', { on: true, temp: S.bakeTemp, minutes: S.bakeTime, pace: S.bakePace }); }
+  if (MIX.has(k) && info?.oven?.phase === 'batter') { clearTimeout(mixT); mixT = setTimeout(() => kitchenDo('batter', { recipe: recipe() }), 350); }
   if (BODY.has(k) || k === 'env' || k === 'ambient' || k === 'section') paramsDirty = true;
   if (BODYLOOK.has(k)) { bodyLookDirty = true; if (part !== null) showPart(null); }
   if (k === 'bodySex' && hasPerson()) startScene();
@@ -151,8 +181,8 @@ function changed(k) {
   if (k === 'photoSamples') photoDone = 0;
   renderer.samples = 0; persist(); wake();
 }
-let refillT = 0;
-function changedAll() { paramsDirty = lookDirty = lightDirty = liquidDirty = bodyLookDirty = true; monitor.root.hidden = !hasPerson() || !S.monitor; renderer.samples = 0; applyQuality(); legend(); panel.sync(); setTool(S.tool, true); persist(); wake(); $('stats').hidden = !S.stats; $('subtitle').textContent = titleOf(); }
+const MIX = new Set(['flour', 'sugar', 'butter', 'eggs', 'cakeMilk', 'powder', 'cocoa']); let refillT = 0;
+function changedAll() { paramsDirty = lookDirty = lightDirty = liquidDirty = bodyLookDirty = true; monitor.root.hidden = !hasPerson() || !S.monitor; cardShown(); renderer.samples = 0; applyQuality(); legend(); panel.sync(); setTool(S.tool, true); persist(); wake(); $('stats').hidden = !S.stats; $('subtitle').textContent = titleOf(); }
 let persistT = 0;
 const persist = () => { clearTimeout(persistT); persistT = setTimeout(saveState, 400); };
 
@@ -180,6 +210,7 @@ const actions = {
   sealAll() { send({ type: 'sealAll' }); },
   drain() { send({ type: 'drain' }); },
   unpinAll() { send({ type: 'unpinAll' }); },
+  blend() { card.blendBtn.click(); }, pourOut() { card.pour(); }, bake() { card.bakeBtn.click(); }, batter() { kitchenDo('batter', { recipe: recipe() }); }, ice(id) { if (!info?.oven || ['batter', 'oven', 'moving'].includes(info.oven.phase)) hint('Bake the cake first. Icing goes on once it is out of the oven.'); else kitchenDo('ice', { id }); },
   view() { S.view = String((+S.view + 1) % 4); changed('view'); panel.sync(); hint(['Rendered', 'Stretch map', 'Wireframe', 'Clay'][+S.view], 1400); },
   resetFabric() { applyFabric(S.fabric); changedAll(); },
   random() { randomise(); changedAll(); if (uploaded) lookDirty = true; },
@@ -226,7 +257,7 @@ async function saveBlob(blob, filename) {
   if (globalThis.claude?.use) { hint('Saving is not available in this view.'); return; }
   const a = h('a', { href: URL.createObjectURL(blob), download: filename }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 20000);
 }
-const fileName = (ext) => `cloth-${S.scene}-${S.fabric}.${ext}`;
+const fileName = (ext) => (kind() === 'food' ? `kitchen-${S.scene}.${ext}` : `cloth-${S.scene}-${S.fabric}.${ext}`);
 function saveImage() { saveSoon = 1; wake(); }
 function capture() { saveSoon = 0; canvas.toBlob((b) => (b ? saveBlob(b, fileName('png')) : hint('The image could not be saved.')), 'image/png'); }
 
@@ -281,7 +312,7 @@ function resize() {
 
 // --------------------------------------------------------------- main loop
 function tick(steps) {
-  if (paramsDirty) { paramsDirty = false; host({ type: 'params', params: params(), body: hasPerson() ? bodyParams() : undefined }); }
+  if (paramsDirty) { paramsDirty = false; host({ type: 'params', params: params(), paint: paint(), body: hasPerson() ? bodyParams() : undefined }); }
   const buf = spare, wbuf = spareWater, bbuf = spareBody; spare = spareWater = spareBody = null; busy = true;
   host({ type: 'tick', steps, dt: S.speed / 60, buf, wbuf, bbuf, viewer: person ? camera.eye : undefined, force: force || steps === 0 }, [buf, wbuf, bbuf].filter(Boolean));
 }
@@ -326,7 +357,7 @@ function loop(now) {
   if (stats && now - statT > 250) {
     statT = now; const s = stats, slow = !S.paused && simMs > 17 ? `, ${Math.round((1670 / simMs))}% speed` : '';
     const wide = innerWidth > 820, num = (v) => v.toLocaleString('en'), pieces = s.nv ? [`${s.pieces} piece${s.pieces === 1 ? '' : 's'}`] : [];
-    const parts = wide ? [...(s.nv ? [`${num(s.nv)} points`] : []), ...pieces, ...(s.water ? [`${num(s.water)} drops`] : [])] : pieces;
+    const parts = wide ? [...(s.nv ? [`${num(s.nv)} points`] : []), ...pieces, ...(s.water ? [`${num(s.water)} drops`] : []), ...(info?.pieces ? [`${num(info.pieces)} piece${info.pieces === 1 ? '' : 's'} of food`] : [])] : pieces;
     $('stats').textContent = `${Math.round(fps)} fps${wide ? `, solver ${simMs.toFixed(1)} ms${slow}` : ''}\n${parts.join(', ')}`;
   }
 }
@@ -346,7 +377,7 @@ function onKey(e) {
 }
 
 // ------------------------------------------------------------------- start
-function setup() { renderer = new Renderer(canvas); globalThis.CLOTH_RENDERER = renderer; }
+function setup() { renderer = new Renderer(canvas); Object.assign(globalThis, { CLOTH_RENDERER: renderer, CLOTH_CAMERA: camera, CLOTH_TABLE: () => (table.solids || []).map((c, i) => ({ vessel: c.vessel, at: Array.from(table.tr.subarray(i * 7, i * 7 + 3)) })) }); }      // for the console and the tests
 function software() { const gl = renderer.gl, x = gl.getExtension('WEBGL_debug_renderer_info'); return /swiftshader|llvmpipe|software|basic render/i.test(x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''); }
 
 function start() {
@@ -354,17 +385,20 @@ function start() {
   catch (e) { console.error(e); const l = $('loading'); l.classList.add('failed'); $('loadtext').textContent = `${e.message} Try a current version of Chrome, Edge, Firefox or Safari with hardware acceleration turned on.`; return; }
   if (!loadState()) { applyScene('veil'); S.tool = 'knife'; }
   if (software()) scaler.tier = 2; else if (phone) scaler.tier = 1;
-  if (phone || innerWidth <= 1120) $('monitor').classList.add('folded');
+  if (phone || innerWidth <= 1120) { $('monitor').classList.add('folded'); $('kitchen').classList.add('folded'); }
   if (innerWidth <= 820 || (phone && innerHeight <= 520)) app.classList.add('nopanel');
   tools = new Tools(stage, $('overlay'), { camera, send, mesh: () => mesh, wake, locked: () => photo, inspect,
-    body: () => (person && renderer.body.on && renderer.body.g && S.section === 'none' ? { P: (person.view ||= new Float32Array(person.buf)), tri: renderer.body.g.tri } : null) });
+    body: () => (person && renderer.body.on && renderer.body.g && S.section === 'none' ? { P: (person.view ||= new Float32Array(person.buf)), tri: renderer.body.g.tri } : null),
+    food: () => (hasPerson() ? null : { food: renderer.food, small: !!sceneById(S.scene).food, solids: table.solids, tr: table.tr, read: (i) => info?.read.find((q) => q.i === i)?.ml || 0 }), say: (t) => hint(t, 3000), held(q) { if (q.kind === 'vessel') hint(phone ? 'Slide a second finger sideways to tip it.' : 'Scroll to tip it.', 3200); } });
   monitor = new Monitor($('monitor')); monitor.wake = wake; $('partclose').onclick = () => showPart(null);
   panel = new Panel($('panel'), $('tools'), {
     change: changed, action: (n, a) => actions[n](a), image: useImage,
     scene(id) { applyScene(id); changedAll(); startScene(false); if (innerWidth > 820) hint(TOOLS.find((t) => t.id === S.tool).hint, 3800); },
-    fabric(id) { pickFabric(id); changedAll(); }, env(id) { applyEnv(id); changedAll(); }, condition(c) { applyCondition(c); changedAll(); }, climate(c) { applyClimate(c); changedAll(); }, deed(id) { send({ type: 'body', do: id }); }, liquid(id) { applyLiquid(id); changedAll(); },
+    fabric(id) { pickFabric(id); changedAll(); }, env(id) { applyEnv(id); changedAll(); }, condition(c) { applyCondition(c); changedAll(); }, climate(c) { applyClimate(c); changedAll(); }, deed(id) { send({ type: 'body', do: id }); }, serve, tap, aim: (i) => card.aim(i), cake(c) { applyCake(c); changedAll(); if (info?.oven) kitchenDo('batter', { recipe: recipe() }); else changed('flour'); },
+    liquid(id) { applyLiquid(id); changedAll(); },
     preset(d) { restore(d); changedAll(); startScene(false); },
   });
+  card = new KitchenCard($('kitchen'), panel, { send: kitchenDo, say: (t) => hint(t, 3000), batter: () => actions.batter(), vessels: (list, at) => panel.showVessels(list, at), panel() { if (app.classList.contains('nopanel')) actions.panel(); if (phone || innerWidth <= 820) $('kitchen').classList.add('folded'); panel.show('food'); } }); panel.sync();
   buildTransport();
   stage.dataset.tool = S.tool; $('stats').hidden = !S.stats; legend(); applyQuality();
   $('keys').append(...KEYS.map(([k, , n]) => h('div', {}, h('dt', { text: k === ' ' ? 'Space' : k.toUpperCase() }), h('dd', { text: n }))));
@@ -377,7 +411,7 @@ function start() {
   addEventListener('drop', (e) => { e.preventDefault(); const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/')); if (f) useImage(f); });
   document.addEventListener('visibilitychange', () => { last = performance.now(); acc = 0; });
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); renderer.lost = true; });
-  canvas.addEventListener('webglcontextrestored', () => { setup(); if (uploaded) renderer.setPrintImage(uploaded); if (bodyAssets) renderer.body.load(bodyAssets.data, bodyAssets.images); vw = 0; current = spare = spareWater = spareBody = person = null; changedAll(); startScene(); });
+  canvas.addEventListener('webglcontextrestored', () => { setup(); if (uploaded) renderer.setPrintImage(uploaded); if (bodyAssets) renderer.body.load(bodyAssets.data, bodyAssets.images); vw = 0; current = spare = spareWater = spareBody = person = info = null; changedAll(); startScene(); });
   resize();
   host = connect(receive); host({ type: 'init' });
   requestAnimationFrame((t) => { last = t; loop(t); });

@@ -1,5 +1,5 @@
 // End-to-end checks of the real page with real pointer input. Needs Playwright with Chromium.
-// node test/ui.e2e.mjs [desktop|water|seal|tank|presets|photo|phone|body|layers|single] [--shots dir]
+// node test/ui.e2e.mjs [desktop|water|seal|tank|presets|photo|phone|body|layers|blend|cook|single] [--shots dir]
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -31,6 +31,12 @@ const until = async (f, what, ms = 25000) => { const t = Date.now(); while (Date
 const drag = async (p, pts, o = {}) => { await p.mouse.move(...pts[0]); await p.mouse.down(o); for (const q of pts.slice(1)) await p.mouse.move(...q, { steps: 8 }); await p.mouse.up(o); };
 const clean = (p) => assert.deepEqual(p.errors, [], 'console errors');
 const scene = async (p, name) => { await p.click('#tab-scene'); await p.click(`.card:has-text("${name}")`); await until(async () => (await p.textContent('#subtitle')).startsWith(name), name); await p.waitForTimeout(1200); };
+
+// Drawing in software takes most of the time. While nothing has to be seen, only the solver runs.
+const fast = (p, on) => p.evaluate((v) => { const R = globalThis.CLOTH_RENDERER; R.draws ||= R.render; R.render = v ? () => {} : R.draws; }, on);
+// Where a point of the scene is on screen, and the same for a height above the foot of a vessel.
+const spot = (p, v) => p.evaluate((q) => { const c = globalThis.CLOTH_CAMERA.project(q), r = document.querySelector('#stage').getBoundingClientRect(); return [r.left + ((c[0] + 1) / 2) * r.width, r.top + ((1 - c[1]) / 2) * r.height]; }, v);
+const where = async (p, i, up) => spot(p, await p.evaluate(([k, y]) => { const v = globalThis.CLOTH_TABLE().filter((c) => c.vessel)[k]; return [v.at[0], v.at[1] + y, v.at[2]]; }, [i, up]));
 
 const suites = {
   async desktop() {
@@ -91,7 +97,7 @@ const suites = {
   async presets() {
     const p = await open();
     // every preset picture shows its own part of the picture strip
-    for (const [q, ratio] of [['.swatch .weave', 1], ['.card .thumb:not(.env)', 2 / 3], ['.card .thumb.env', 2 / 3]]) {
+    for (const [q, ratio] of [['.swatch .weave:not(.food)', 1], ['.swatch .weave.food', 1], ['.card .thumb:not(.env)', 2 / 3], ['.card .thumb.env', 2 / 3]]) {
       const [n, tall, at] = await p.evaluate(async (s) => { const e = [...document.querySelectorAll(s)], im = new Image(); im.src = getComputedStyle(e[0]).backgroundImage.slice(5, -2); await im.decode(); return [e.length, im.naturalHeight / im.naturalWidth, e.map((x) => parseFloat(getComputedStyle(x).backgroundPositionY)).sort((a, b) => a - b)]; }, q);
       assert.ok(Math.abs(tall / ratio - n) < 0.01, `${q}: the strip holds ${tall / ratio} pictures for ${n} presets`); at.forEach((v, i) => assert.ok(Math.abs(v - (i * 100) / (n - 1)) < 0.01, `${q}: picture ${i} of ${n} sits at ${v}%`));
     }
@@ -141,9 +147,38 @@ const suites = {
     await scene(p, 'Body scan'); await p.waitForTimeout(800); let n = ''; for (let y = 276; y > 220 && !/Heart/.test(n); y -= 9) { await p.mouse.click(430, y); await until(() => p.isVisible('#part'), 'a part of the slice is named'); await p.waitForTimeout(250); n = await p.textContent('#part'); } assert.match(n, /Heart/, 'the blood in the heart counts as the heart'); const cut = p.locator('#toolopts').getByLabel('Slice position', { exact: true }); assert.ok(await cut.isVisible()); await cut.fill('350'); await p.waitForTimeout(600); assert.ok(!(await p.isVisible('#part')), 'the label goes with the old slice'); assert.ok(n.length > 10); await shot(p, 'slice');
     await scene(p, 'X-ray run'); await p.waitForTimeout(600); await shot(p, 'xray'); await scene(p, 'Asleep under a blanket'); await until(async () => (await p.textContent('.vital[data-short="Brain"] b')) === 'asleep', 'asleep'); assert.ok((await points(p)) > 1000); clean(p);
   },
+  // The kitchen: food and drink into the blender, blended, and into a glass; then the drinks bar.
+  async blend() {
+    const p = await open({ viewport: { width: 1200, height: 700 } }), food = () => stat(p, /([\d,]+) pieces? of food/), full = async (n) => { const t = await p.locator('.kves', { hasText: n }).first().locator('.kv').textContent(); return t === 'empty' ? 0 : parseInt(t, 10); }, btn = (n) => p.locator('#kitchen').getByRole('button', { name: n, exact: true });
+    await scene(p, 'Empty blender'); assert.ok(await p.isVisible('#kitchen')); assert.equal(await p.locator('#tools button:visible').count(), 7, 'no scissors in a kitchen without cloth'); assert.ok(!(await p.isVisible('#tab-body')));
+    await p.click('#tab-food'); await fast(p, true); await p.click('.swatch:has-text("Strawberry")'); await p.click('.swatch:has-text("Peeled banana")'); await until(async () => (await food()) >= 2, 'the food drops into the jar');
+    await p.click('.chip:has-text("Drinks and sauces")'); await p.click('.chip:has-text("Milk and cream")'); await p.locator('#page-food').getByLabel('Amount value').fill('260'); await p.locator('#page-food').getByLabel('Amount value').press('Enter'); await p.getByRole('button', { name: 'Milk', exact: true }).click();
+    await until(async () => (await full('Blender')) >= 230, 'the milk is measured out'); await fast(p, false); await p.waitForTimeout(900); await shot(p, 'blend-0'); await fast(p, true);
+    await btn('Blend').click(); await until(async () => (await food()) === 0, 'the blender grinds everything', 60000); assert.match(await p.textContent('.kname'), /banana.*strawberry|strawberry.*banana/i); await btn('Stop').click(); await p.waitForTimeout(1500);
+    await btn('Pour into a glass').click(); await until(async () => (await full('Glass')) > 60, 'the drink runs into the glass', 40000); await fast(p, false); await p.waitForTimeout(900); await shot(p, 'blend-1'); await fast(p, true);
+    // a glass can be carried and tipped, food can be dropped where one clicks, and liquids are poured with the pointer
+    await scene(p, 'Pour and mix'); await until(async () => (await full('Tall glass')) > 100, 'cola'); await p.keyboard.press('w'); await p.locator('#toolopts select:visible').first().selectOption({ label: 'Mint syrup' }); const tum = await where(p, 1, 0.05); const t0 = await full('Tumbler'); await p.mouse.move(...tum); await p.mouse.down(); await until(async () => (await full('Tumbler')) > t0 + 10, 'the pour tool fills the glass under the pointer'); await p.mouse.up();
+    await p.keyboard.press('g'); const cola = await full('Tall glass'), tall = await where(p, 0, 0.03); await p.mouse.move(...tall); await p.mouse.down(); await p.mouse.move(tall[0], tall[1] - 90, { steps: 6 }); for (let i = 0; i < 9; i++) { await p.mouse.wheel(0, 120); await p.waitForTimeout(60); } await until(async () => (await full('Tall glass')) < cola * 0.6, 'a tipped glass runs out'); await p.mouse.up();
+    await p.keyboard.press('a'); const n = await food(); await p.mouse.click(...(await where(p, 4, 0.1))); await until(async () => (await food()) > n, 'food lands in the glass'); clean(p);
+  },
+  async cook() {
+    const p = await open({ viewport: { width: 1200, height: 700 } }), food = () => stat(p, /([\d,]+) pieces? of food/), btn = (n) => p.locator('#kitchen').getByRole('button', { name: n, exact: true }), cell = async (n) => (await p.locator('.kcells div:visible', { hasText: n }).locator('b').textContent()).trim();
+    await scene(p, 'Chopping board'); await fast(p, true); await until(async () => (await food()) === 8, 'eight vegetables'); assert.equal(await p.evaluate(() => document.querySelector('#stage').dataset.tool), 'slice');
+    await p.locator('#toolopts').getByLabel('Cuts', { exact: true }).fill('364'); const [a, b] = [await spot(p, [0.04, 0.05, -0.02]), await spot(p, [0.05, 0.05, 0.05])]; await drag(p, [a, b]); await until(async () => (await food()) >= 12, 'five cuts make slices'); await fast(p, false); await p.waitForTimeout(900); await shot(p, 'cook-slice'); await fast(p, true); await p.waitForTimeout(500);
+    const undo = p.locator('#transport [aria-label="Undo"]'); await undo.click(); await until(async () => (await food()) === 8, 'undo puts the vegetables together again');
+    await scene(p, 'Watermelon and mallet'); await until(async () => (await food()) === 8, 'melon and friends'); await p.locator('#toolopts').getByRole('slider', { name: 'Speed', exact: true }).fill('800'); await p.mouse.click(...(await spot(p, [0, 0.13, 0.04]))); await until(async () => (await food()) >= 10, 'the melon bursts'); await fast(p, false); await p.waitForTimeout(900); await shot(p, 'cook-smash'); await fast(p, true);
+    // a cake: mix, bake, take it out, ice it
+    await scene(p, 'Bake a cake'); await p.click('#tab-food'); await p.click('.chip:has-text("Chocolate cake")'); await p.locator('#page-food').getByLabel('Minutes pass at', { exact: true }).fill('1000'); await p.waitForTimeout(600); await btn('Bake').click(); await until(async () => parseInt(await cell('in the middle'), 10) > 70, 'the middle heats up', 40000); await fast(p, false); await p.waitForTimeout(900); await shot(p, 'cook-bake'); await fast(p, true);
+    await until(async () => await btn('Turn out').isVisible(), 'the oven is done', 60000); assert.ok(parseInt(await cell('tall'), 10) > 35, 'it has risen'); await btn('Turn out').click(); await until(async () => !(await btn('Turn out').isVisible()), 'onto the plate'); await p.waitForTimeout(3000); await btn('Vanilla').click(); await until(async () => (await btn('Vanilla').getAttribute('aria-pressed')) === 'true', 'icing'); await fast(p, false); await p.waitForTimeout(900); await shot(p, 'cook-cake'); await fast(p, true);
+    // spaghetti: wind it up and lift it
+    await scene(p, 'Twirl spaghetti'); await p.waitForTimeout(800); await p.mouse.move(...(await spot(p, [0, 0.03, 0]))); await p.mouse.down(); await until(async () => await btn('Lift the fork').isVisible(), 'the fork turns'); await p.waitForTimeout(5000); await p.mouse.up(); await until(async () => await btn('Wind up').isVisible(), 'and lifts'); await p.waitForTimeout(3500); await fast(p, false); await p.waitForTimeout(900); await shot(p, 'cook-fork');
+    // food in a cloth scene
+    await scene(p, 'Trampoline'); assert.ok(!(await p.isVisible('#kitchen'))); await p.click('#tab-food'); await p.click('.swatch:has-text("Orange")'); await until(async () => (await food()) === 1, 'an orange in the hammock'); clean(p);
+  },
   async single() {      // the one-file build, opened straight from disk
     const p = await open({}, `file://${join(root, 'dist/cloth-simulator.html')}`); await scene(p, 'Cutting frame'); const n0 = await points(p);
-    await p.keyboard.press('x'); await drag(p, [[180, 300], [480, 310]]); await until(async () => (await points(p)) > n0, 'cut in the single file'); assert.ok(await p.evaluate(() => getComputedStyle(document.querySelector('.thumb')).backgroundImage.startsWith('url("data:'))); await scene(p, 'Living person'); assert.ok(await p.isVisible('#monitor'), 'the body model is inside the file'); clean(p);
+    await p.keyboard.press('x'); await drag(p, [[180, 300], [480, 310]]); await until(async () => (await points(p)) > n0, 'cut in the single file'); assert.ok(await p.evaluate(() => getComputedStyle(document.querySelector('.thumb')).backgroundImage.startsWith('url("data:'))); await scene(p, 'Living person'); assert.ok(await p.isVisible('#monitor'), 'the body model is inside the file');
+    await scene(p, 'Berry smoothie'); await until(async () => (await stat(p, /([\d,]+) pieces? of food/)) > 0, 'the kitchen is inside the file'); assert.ok(await p.evaluate(() => getComputedStyle(document.querySelector('.weave.food')).backgroundImage.startsWith('url("data:'))); clean(p);
   },
 };
 let failed = 0;

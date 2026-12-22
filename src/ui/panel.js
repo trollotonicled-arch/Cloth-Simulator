@@ -1,6 +1,8 @@
 // Builds the settings panel from the schema in settings.js and keeps it in step with the state.
-import { S, base, touch, TABS, TOOLS, PRINT_NAMES, CONDITIONS, LIQUIDS, CLIMATES, hasPerson, sceneTools, presets, setPresets, snapshot } from './settings.js';
-import { SCENES } from '../sim/scenes.js';
+import { S, base, touch, TABS, TOOLS, PRINT_NAMES, CONDITIONS, LIQUIDS, CLIMATES, CAKES, FOODS, PREPS, hasPerson, sceneTools, presets, setPresets, snapshot } from './settings.js';
+import { SCENES, sceneById } from '../sim/scenes.js';
+import { FOOD_GROUPS } from '../food/kinds.js';
+import { LIQUID_GROUPS } from '../food/liquids.js';
 import { FABRICS } from '../fabrics.js';
 import { ENVIRONMENTS } from '../render/env.js';
 import { clamp } from '../math.js';
@@ -85,7 +87,7 @@ export class Panel {
     this.show = show;
     TABS.forEach((t, i) => {
       const tab = h('button', { type: 'button', role: 'tab', id: `tab-${t.id}`, 'aria-controls': `page-${t.id}`, text: t.name, onclick: () => show(t.id) });
-      tab.addEventListener('keydown', (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { e.preventDefault(); show(TABS[(i + d + TABS.length) % TABS.length].id, true); } });
+      tab.addEventListener('keydown', (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { e.preventDefault(); let k = i; do k = (k + d + TABS.length) % TABS.length; while (this.pages[TABS[k].id].tab.hidden); show(TABS[k].id, true); } });
       const page = h('div', { class: 'page', role: 'tabpanel', id: `page-${t.id}`, 'aria-labelledby': `tab-${t.id}` });
       for (const s of t.sections) {
         const sec = h('section', {});
@@ -93,11 +95,14 @@ export class Panel {
         if (s.custom) sec.append(...[this[s.custom]()].flat());
         for (const c of s.items || []) sec.append(this.control(c));
         if (s.person) this.syncers.push(() => { sec.hidden = !hasPerson(); });
+        if (s.when) this.syncers.push(() => { sec.hidden = !s.when(sceneById(S.scene)); });
         page.append(sec);
       }
       this.pages[t.id] = { tab, page }; tabs.append(tab); body.append(page);
     });
     root.append(tabs, body);
+    // a person or a kitchen: only one of the two tabs has something to show
+    this.syncers.push(() => { const p = hasPerson(); this.pages.body.tab.hidden = !p; this.pages.food.tab.hidden = p; if (this.pages[this.tab].tab.hidden) show('scene'); });
     show('scene');
   }
 
@@ -106,17 +111,17 @@ export class Panel {
     bar.append(...this.toolBtns);
     const opt = document.getElementById('toolopts');
     const groups = TOOLS.map((t) => { const g = h('div', { class: 'opts' }, ...t.items.map((c) => this.control(c))); opt.append(g); return g; });
-    this.syncers.push(() => { const show = sceneTools(); bar.classList.toggle('many', show.length > 10); TOOLS.forEach((t, i) => { this.toolBtns[i].hidden = !show.includes(t); }); });
-    this.syncers.push(() => TOOLS.forEach((t, i) => { const on = t.id === S.tool; this.toolBtns[i].setAttribute('aria-pressed', on); groups[i].hidden = !on; if (on) opt.hidden = !t.items.length; }));
+    this.syncers.push(() => { const show = sceneTools(); bar.classList.toggle('many', show.length > 11); TOOLS.forEach((t, i) => { this.toolBtns[i].hidden = !show.includes(t); }); });
+    this.syncers.push(() => TOOLS.forEach((t, i) => { const on = t.id === S.tool; this.toolBtns[i].setAttribute('aria-pressed', on); groups[i].hidden = !on; if (on) opt.hidden = ![...groups[i].children].some((c) => !c.hidden); }));
   }
 
   // ------------------------------------------------------------- galleries
   scenes() {
     const cards = SCENES.map((c, i) => h('button', { type: 'button', class: 'card', title: c.note, onclick: () => this.on.scene(c.id) }, h('span', { class: 'thumb', style: `--i:${i};--n:${SCENES.length - 1}` }), h('span', { class: 'name', text: c.name })));
-    const kind = (c) => (c.person ? 'body' : c.wet ? 'water' : 'cloth'), group = (name, k) => [h('h3', { text: name }), h('div', { class: 'cards' }, ...cards.filter((_, i) => kind(SCENES[i]) === k))];
+    const kind = (c) => (c.person ? 'body' : c.food ? 'food' : c.wet ? 'water' : 'cloth'), group = (name, k) => [h('h3', { text: name }), h('div', { class: 'cards' }, ...cards.filter((_, i) => kind(SCENES[i]) === k))];
     const note = h('p', { class: 'note' });
     this.syncers.push(() => { SCENES.forEach((c, i) => { cards[i].setAttribute('aria-pressed', c.id === S.scene); if (c.id === S.scene) note.textContent = c.note; }); });
-    return [note, ...group('Body', 'body'), ...group('Water', 'water'), ...group('Cloth', 'cloth'), this.toggle({ k: 'keepLook', label: 'Keep my fabric, liquid and light when switching' })];
+    return [note, ...group('Food', 'food'), ...group('Body', 'body'), ...group('Water', 'water'), ...group('Cloth', 'cloth'), this.toggle({ k: 'keepLook', label: 'Keep my fabric, liquid and light when switching' })];
   }
 
   fabrics() {
@@ -148,10 +153,40 @@ export class Panel {
   conditions() { return h('div', { class: 'chips' }, ...CONDITIONS.map((c) => h('button', { type: 'button', class: 'chip', text: c.name, onclick: () => this.on.condition(c) }))); }
 
   liquids() {
-    const chips = LIQUIDS.map((l) => h('button', { type: 'button', class: 'chip', text: l.name, onclick: () => this.on.liquid(l.id) }));
-    this.syncers.push(() => LIQUIDS.forEach((l, i) => chips[i].setAttribute('aria-pressed', l.id === S.liquid)));
-    return h('div', { class: 'chips' }, ...chips);
+    return this.bottles((id) => this.on.liquid(id), (l) => l.id === S.liquid);
   }
+  // Every liquid as a chip with its colour, by group.
+  bottles(pick, on) {
+    const chips = LIQUIDS.map((l) => h('button', { type: 'button', class: 'chip', onclick: () => pick(l.id) }, h('i', { class: 'drop', style: `background:${l.col}` }), l.name)); this.syncers.push(() => LIQUIDS.forEach((l, i) => chips[i].setAttribute('aria-pressed', !!on(l))));
+    return LIQUID_GROUPS.flatMap((g) => [h('h3', { text: g }), h('div', { class: 'chips' }, ...chips.filter((_, i) => LIQUIDS[i].group === g))]);
+  }
+
+  // ------------------------------------------------------------- kitchen
+  // The vessels on the counter, as chips. Food and drinks go into the pressed one.
+  vesselRow() {
+    const row = h('div', { class: 'chips' }), box = h('div', {}, h('h3', { text: 'Goes into' }), row); (this.rowsOf ||= []).push((list, at) => { box.hidden = !list.length; row.replaceChildren(...list.map((q) => { const b = h('button', { type: 'button', class: 'chip', text: q.name, onclick: () => this.on.aim(q.i) }); b.setAttribute('aria-pressed', q.i === at); return b; })); }); box.hidden = true; return box;
+  }
+  showVessels(list, at) { for (const f of this.rowsOf || []) f(list, at); }
+  // Two aisles, food and drinks, each with its shelves; one shelf is open at a time.
+  larder() {
+    const at = { aisle: 'food', food: FOOD_GROUPS[0], drink: 'Milk and cream', scene: '' }, chip = (text, fn) => h('button', { type: 'button', class: 'chip', text, onclick: () => { fn(); draw(); } }), note = h('p', { class: 'note' });
+    const aisles = [['food', 'Food'], ['drink', 'Drinks and sauces']].map(([k, n]) => [k, chip(n, () => { at.aisle = k; })]), shelves = { food: FOOD_GROUPS.map((g) => [g, chip(g, () => { at.food = g; })]), drink: LIQUID_GROUPS.map((g) => [g, chip(g, () => { at.drink = g; })]) };
+    const foods = FOOD_GROUPS.map((g) => { const row = h('div', { class: 'swatches foods' }); FOODS.forEach((f, i) => { if (f.group !== g) return; const b = h('button', { type: 'button', class: 'swatch', onclick: () => { this.set('food', f.id); this.on.serve(); } }, h('span', { class: 'weave food', style: `--i:${i};--n:${FOODS.length - 1}` }), h('span', { class: 'name', text: f.name })); this.syncers.push(() => b.setAttribute('aria-pressed', f.id === S.food)); row.append(b); }); return [g, row]; });
+    const drinks = LIQUID_GROUPS.map((g) => { const row = h('div', { class: 'chips' }); LIQUIDS.forEach((l) => { if (l.group !== g) return; const b = h('button', { type: 'button', class: 'chip', onclick: () => { this.set('pourLiquid', l.id); this.on.tap(l.id); } }, h('i', { class: 'drop', style: `background:${l.col}` }), l.name); this.syncers.push(() => b.setAttribute('aria-pressed', l.id === S.pourLiquid)); row.append(b); }); return [g, row]; });
+    const prep = h('div', { class: 'chips' }, ...PREPS.map(([k, n]) => { const b = h('button', { type: 'button', class: 'chip', text: n, onclick: () => this.set('prep', k) }); this.syncers.push(() => b.setAttribute('aria-pressed', S.prep === k)); return b; }));
+    const open = h('div', { class: 'inline' }, h('button', { type: 'button', class: 'btn primary', text: 'Open the blender', onclick: () => this.on.scene('smoothie') })), row = (list) => h('div', { class: 'chips tight' }, ...list.map(([, b]) => b)), wide = row(aisles); wide.classList.add('halves');
+    const food = h('div', {}, row(shelves.food), ...foods.map(([, r]) => r), h('h3', { text: 'Cut into' }), prep, this.slider({ k: 'foodCount', label: 'Pieces at a time', min: 1, max: 12, step: 1, dp: 0 })), drink = h('div', {}, row(shelves.drink), ...drinks.map(([, r]) => r), this.slider({ k: 'tapMl', label: 'Amount', min: 10, max: 500, step: 5, dp: 0, unit: 'ml' }));
+    const draw = () => {
+      const c = sceneById(S.scene), glass = c.food && (c.blender || ['drinks', 'eggs', 'fruitsplash'].includes(c.id)); if (at.scene !== c.id) { at.scene = c.id; at.aisle = c.id === 'drinks' ? 'drink' : 'food'; }
+      food.hidden = at.aisle !== 'food'; drink.hidden = !food.hidden; open.hidden = !!c.food; for (const [k, b] of aisles) b.setAttribute('aria-pressed', k === at.aisle); for (const k of ['food', 'drink']) for (const [g, b] of shelves[k]) b.setAttribute('aria-pressed', g === at[k]); for (const [g, r] of foods) r.hidden = g !== at.food; for (const [g, r] of drinks) r.hidden = g !== at.drink;
+      note.textContent = at.aisle === 'food' ? (glass ? 'Click a food and it drops into the glass picked here. The Add food tool puts it wherever you click.' : c.food ? 'Click a food and it drops onto the counter. The Add food tool puts it wherever you click.' : 'Food works in this scene too: click one to drop it in. The kitchens under Scene have a blender, glasses, an oven and spaghetti.') : glass ? 'Click a liquid to pour a measured amount. The Pour tool then pours the same one.' : 'Click a liquid, then hold the pointer on the picture to pour it.';
+    };
+    this.syncers.push(draw); return [note, open, this.vesselRow(), wide, food, drink];
+  }
+  blender() { return [this.slider({ k: 'blendSpeed', label: 'Speed', min: 0.1, max: 1, unit: '%', scale: 100, dp: 0 }), h('div', { class: 'inline' }, h('button', { type: 'button', class: 'btn', text: 'Blend or stop', onclick: () => this.on.action('blend') }), h('button', { type: 'button', class: 'btn', text: 'Pour into a glass', onclick: () => this.on.action('pourOut') }))]; }
+  cakes() { return h('div', { class: 'chips' }, ...CAKES.map((c) => { const b = h('button', { type: 'button', class: 'chip', text: c.name, onclick: () => this.on.cake(c) }); this.syncers.push(() => { const { milk, ...r } = c.recipe; b.setAttribute('aria-pressed', S.cakeMilk === milk && Object.entries(r).every(([k, v]) => S[k] === v)); }); return b; })); }
+  oven() { return h('div', { class: 'inline first' }, h('button', { type: 'button', class: 'btn primary', text: 'Bake or take out', onclick: () => this.on.action('bake') }), h('button', { type: 'button', class: 'btn', text: 'New batter', onclick: () => this.on.action('batter') })); }
+  icing() { return [h('p', { class: 'note', text: 'Once the cake is out of the oven.' }), h('div', { class: 'chips' }, ...[['none', 'Plain'], ['vanilla', 'Vanilla'], ['chocolate', 'Chocolate'], ['strawberry', 'Strawberry'], ['lemon', 'Lemon']].map(([id, n]) => h('button', { type: 'button', class: 'chip', text: n, onclick: () => this.on.action('ice', id) })))]; }
 
   // ---------------------------------------------------------------- body
   nobody() {

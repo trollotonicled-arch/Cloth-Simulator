@@ -65,6 +65,7 @@ export class Kitchen {
   portion({ food: id, at, vel = [0, 0, 0], prep, vessel, k, n }) {
     const f = foodById(id), v = this.vessels[vessel], size = [0, 1, 2].map((a) => f.box[1][a] - f.box[0][a]), long = f.axis === 'x' && size[0] > 0.08, room = v ? shapeOf(v.vessel).inner[63] * 2 : 9; if (v) at = [v.pos[0], v.pos[1] + shapeOf(v.vessel).rim, v.pos[2]];
     const wide = long ? max(size[1], size[2]) : max(...size), tall = v && long && size[0] > room * 0.9; if (v && (wide > room * 0.88 || size[0] > 0.24)) prep = 'chunks';
+    if (!v) at = [at[0], max(at[1], this.floorAt(at) + 0.01), at[2]];
     const around = n > 1 && !v ? [cos(k * 2.4) * wide * 0.55 * Math.sqrt(k), 0, sin(k * 2.4) * wide * 0.55 * Math.sqrt(k)] : [0, 0, 0], quat = tall ? axis(0, 0, 1, PI / 2 - 0.12) : v ? axis(0, 1, 0, random() * 6) : axis(0, 1, 0, random() * 0.8 - 0.4), up = v ? (tall ? size[0] / 2 : wide / 2) + 0.004 : wide * 0.5 + 0.02;
     const p = this.add(id, vadd(vadd(at, around), [0, up, 0]), { quat, vel }); if (!p) return; if (v) { p.care = 2; p.into = v; } if (prep === 'whole') return; let live = [p]; const big = p.vol, keep = 2.2e-4;
     const pass = (m, d, one) => { const next = []; for (const q of live) { const r = this.pieces[q.slot] === q ? this.split(q.slot, m, d, 0.012) : null; if (!r) next.push(q); else if (one) { for (const t of r) if (dot(t.c, m) < d) next.push(t); else this.remove(t.slot); } else next.push(...r); } live = next; };
@@ -257,7 +258,7 @@ export class Kitchen {
   // -- vessels in the hand
   grab({ piece = -1, vessel = -1, strand = false, p }) {
     this.release(); if (strand) { if (this.x.pastaGrab(...p, 0.012) > 0) this.held = { strand: true, piece: -1, at: p }; return; } if (piece >= 0 && this.pieces[piece]) { this.held = { piece, at: p }; this.x.foodGrab(piece, ...p, 2600); this.x.foodWake(); }
-    else if (vessel >= 0 && this.vessels[vessel]) { const v = this.vessels[vessel]; this.busy = null; this.held = { vessel, piece: -1, off: vsub(v.pos, p), at: p, tip: 0 }; }
+    else if (vessel >= 0 && this.vessels[vessel]) { const v = this.vessels[vessel]; this.busy = null; if (this.blender?.vessel === vessel) this.blend({ on: false }); this.held = { vessel, piece: -1, off: vsub(v.pos, p), at: p, tip: 0 }; }
   }
   drag({ p, tip }) { const h = this.held; if (!h) return; if (tip !== undefined) h.tip = tip; if (!p) return; h.at = p; if (h.piece >= 0) this.x.foodDrag(...p); else if (h.strand) this.x.pastaDrag(...p); }
   release() { const h = this.held; if (!h) return; if (h.piece >= 0) this.x.foodGrab(-1, 0, 0, 0, 0); else if (h.strand) this.x.pastaDrop(); else { const v = this.vessels[h.vessel]; v.home = [v.pos[0], this.ground(v.pos) + (v.lift || 0), v.pos[2]]; v.settle = true; } this.held = null; }

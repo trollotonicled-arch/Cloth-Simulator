@@ -5,6 +5,7 @@ import { sceneById } from '../src/sim/scenes.js';
 import { applyScene, params } from '../src/ui/settings.js';
 import { FOODS, foodById } from '../src/food/kinds.js';
 import { LIQUIDS, liquidById } from '../src/food/liquids.js';
+import { drinkOf } from '../src/food/drinks.js';
 
 // A kitchen driven the way the page drives it: messages in, frames out.
 async function kitchen(scene, edit) {
@@ -70,4 +71,17 @@ test('oil floats on water, syrup sinks', async () => {
 test('ice floats, a grape sinks', async () => {
   const k = await kitchen('drinks', (b) => { bare(b); b.kitchen.fill = [{ vessel: 4, liquid: 'water', to: 0.6 }]; }); await k.act({ act: 'serve', food: 'icecube', vessel: 4 }); await k.act({ act: 'serve', food: 'grape', vessel: 4 }); k.run(300);
   const y = (id) => k.K.at(k.pieces(id)[0].slot)[1]; assert.ok(y('icecube') > y('grape') + 0.02, `ice ${y('icecube')}, grape ${y('grape')}`);
+});
+
+test('cloth carries fruit without letting it through or throwing it about', async () => {
+  const k = await kitchen('fruitcloth'); let up = 0; for (let i = 0; i < 24; i++) { k.run(10); for (const p of k.pieces()) up = Math.max(up, k.K.state(p.slot).vel[1]); }
+  const on = k.pieces().filter((p) => k.K.at(p.slot)[1] > 0.2); assert.ok(on.length >= 7, `${on.length} of 8 lie in the cloth`); assert.ok(up < 2.4, `flung up at ${up} m/s`);
+  for (const p of on) assert.ok(Math.hypot(...k.K.state(p.slot).vel) < 0.25, `${p.food.id} still moves`);
+});
+
+test('a drink is named after what went in', () => {
+  const mix = (...a) => a.map(([id, ml, f]) => ({ id, ml, type: f ? 'food' : 'liquid', name: (f ? foodById(id) : liquidById(id)).name }));
+  const name = (...a) => drinkOf(mix(...a))?.name; assert.equal(drinkOf([]), null); assert.equal(name(['milk', 300], ['strawberry', 60, 1], ['bananapeeled', 90, 1]), 'Banana and strawberry smoothie');
+  assert.equal(name(['cola', 300], ['icecream', 60, 1]), 'Cola float'); assert.match(name(['tomato', 100, 1], ['cucumber', 90, 1], ['pepper', 60, 1], ['water', 50]), /Gazpacho/); assert.equal(name(['milk', 200], ['kiwi', 50, 1], ['icecream', 80, 1]), 'Kiwi milkshake');
+  for (const f of FOODS) for (const l of ['water', 'milk', 'cola', 'oliveoil']) assert.ok(name([f.id, 80, 1], [l, 200]).length > 3, `${f.id} in ${l}`);
 });

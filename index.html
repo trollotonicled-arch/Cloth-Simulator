@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <title>Cloth Simulator</title>
-<meta name="claude:search" content="An interactive 3D simulation of cloth, water and a living human body that fills the screen. Cut, tear, pin and blow on cloth, pour water or wine, slash a clear tank and seal it again. Push, pinch or startle a person and watch pulse, blood pressure and breath on a vitals monitor; peel layers from skin to skeleton, or use X-ray and body slices. Presets cover eleven person scenes, ten water scenes, sixteen cloth scenes, fabrics, liquids and lighting. Also a fabric, fluid physics and human anatomy sandbox, photorealistic on a dark panel.">
+<meta name="claude:search" content="An interactive 3D simulation of cloth, water, food and a living human body that fills the screen. Cut and tear cloth, pour drinks, slash a water tank and seal it. Blend fruit into smoothies, slice and smash food, bake a cake, twirl spaghetti. Push or startle a person and watch their vitals; peel layers from skin to skeleton, X-ray and body slices. Presets: seventeen food scenes, eleven person scenes, ten water scenes, sixteen cloth scenes. A fabric, fluid physics, cooking and human anatomy sandbox, photorealistic, on a dark panel.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Real-time cloth and water you can cut, seal, tear and pour, and a living human body you can push, pinch and look inside.">
+<meta name="description" content="Real-time cloth, water and food you can cut, pour, blend, smash and bake, and a living human body you can push, pinch and look inside.">
 <meta name="theme-color" content="#141517">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141517'/%3E%3Cg fill='none' stroke='%23ff6a4d' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='9' cy='9.5' r='3.6'/%3E%3Ccircle cx='9' cy='22.5' r='3.6'/%3E%3Cpath d='M12 11.7 26 22M12 20.3 26 10'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <main id="app">
-  <div id="stage" tabindex="0" role="application" aria-label="Simulation view. Use the tools to cut, pull or pin cloth, pour water, or touch the person.">
+  <div id="stage" tabindex="0" role="application" aria-label="Simulation view. Use the tools to cut, pull or pin cloth, pour drinks, slice, smash or drop food, or touch the person.">
     <canvas id="view"></canvas>
     <canvas id="overlay" aria-hidden="true"></canvas>
   </div>
@@ -23,6 +23,7 @@
   <p id="hint" role="status"></p>
 
   <section id="monitor" aria-label="Vitals monitor" hidden></section>
+  <section id="kitchen" aria-label="Kitchen" hidden></section>
   <div id="part" role="status" hidden><button type="button" id="partclose" aria-label="Close">×</button><h2 id="partname"></h2><p id="parttext"></p></div>
 
   <div id="tools" role="toolbar" aria-label="Tools" aria-orientation="vertical"></div>
@@ -47,7 +48,8 @@
     <div><dt>Move the view</dt><dd>Middle-drag, or Shift and right-drag</dd></div>
     <div><dt>Zoom</dt><dd>Scroll or pinch</dd></div>
     <div><dt>Centre on a spot</dt><dd>Double-click it with Grab</dd></div>
-    <div><dt>Pull nearer or further</dt><dd>Scroll while holding cloth or a limb</dd></div>
+    <div><dt>Pull nearer or further</dt><dd>Scroll while holding cloth, food or a limb</dd></div>
+    <div><dt>Tip a glass</dt><dd>Scroll while holding it, or slide a second finger sideways</dd></div>
   </dl>
   <dl class="keys" id="keys"></dl>
   <form method="dialog"><button class="btn primary">Close</button></form>

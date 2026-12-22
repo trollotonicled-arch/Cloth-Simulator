@@ -481,7 +481,8 @@ static void waterPieces(float dt) {
     float in = 1.0f / n; L[2] = u[0] * in; L[3] = u[1] * in; L[4] = u[2] * in; L[5] = 1000.0f * (mix ? rho * in : WP[WP_WEIGHT]); L[7] = mix ? f_exp(mu * in) : 0.001f * (1 + WP[WP_VISC]); L[8] = mix ? heat * in : 20;
     // a level seen from few sides is a splash, not a pool
     L[1] = sect ? f_min(sect / 5.0f, 1) * f_min(n / 5.0f, 1) : 0; if (sect) { float l = c.y + lv / sect; L[0] = nWas > 0 && f_abs(l - L[0]) < 0.05f ? L[0] + (l - L[0]) * 0.35f : l; }
-    FD[p][PB_WET] = f_min(1, FD[p][PB_WET] + dt * 4); if (mix) { float f = f_min(dt * 1.2f, 1); PST[p][0] += (col.x * in - PST[p][0]) * f; PST[p][1] += (col.y * in - PST[p][1]) * f; PST[p][2] += (col.z * in - PST[p][2]) * f; PST[p][3] += (col.w * in - PST[p][3]) * f; }
+    // a few drops wet only the share of the skin that they cover
+    float size = 0.02f; for (int a = 0; a < 6; a++) size -= (size - FD[p][PB_VOL] / (size * size)) / 3; float cover = f_min(1, 0.17f * n * fD * fD / (size * size)), *wet = &FD[p][PB_WET]; *wet = *wet < cover ? f_min(cover, *wet + dt * 4) : f_max(cover, *wet - dt * 0.05f); if (mix) { float f = f_min(dt * 1.2f, 1); PST[p][0] += (col.x * in - PST[p][0]) * f; PST[p][1] += (col.y * in - PST[p][1]) * f; PST[p][2] += (col.z * in - PST[p][2]) * f; PST[p][3] += (col.w * in - PST[p][3]) * f; }
   }
 }
 

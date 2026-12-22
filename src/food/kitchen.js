@@ -130,7 +130,7 @@ export class Kitchen {
   slice({ eye, a, b, n = 1, gap = 0.006 }) {
     const s = this.stroke(eye, a, b); let hits = 0; if (s) for (let k = 0; k < n; k++) hits += this.stab(s, (k - (n - 1) / 2) * gap); return hits;
   }
-  stroke(eye, a, b) { const c = cross(a, b); if (!(hypot(...c) > 1e-6)) return null; const u = unit(vsub(b, vmul(a, dot(a, b)))); return { eye, a, u, nr: unit(c), mid: unit(vadd(a, b)), end: Math.atan2(dot(b, u), dot(b, a)) }; }
+  stroke(eye, a, b) { a = unit(a); b = unit(b); const c = cross(a, b); if (!(hypot(...c) > 1e-6)) return null; const u = unit(vsub(b, vmul(a, dot(a, b)))); return { eye, a, u, nr: unit(c), mid: unit(vadd(a, b)), end: Math.atan2(dot(b, u), dot(b, a)) }; }
   // The pieces that a cut meets, `off` metres beside the plane.
   under({ eye, a, u, nr, mid, end }, off) {
     return this.pieces.filter((p) => {

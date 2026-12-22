@@ -98,3 +98,9 @@ test('a glass takes what fits and refuses the rest', async () => {
   const k = await kitchen('drinks'), before = new Set(k.pieces()); await k.act({ act: 'serve', food: 'orange', prep: 'chunks', n: 5, vessel: 1 }); k.run(420);
   const P = k.pieces().filter((p) => !before.has(p)); assert.ok(P.length >= 4 && k.K.brim === 1, `${P.length} pieces, refused ${k.K.brim} times`); const v = k.K.vessels[1]; const off = P.filter((p) => { const a = k.K.at(p.slot); return Math.hypot(a[0] - v.pos[0], a[2] - v.pos[2]) > 0.09; }); assert.ok(off.length <= 1, `${off.length} fell beside the glass`);
 });
+
+test('a few drops do not stain a whole cake, a bath wets all of a fruit', async () => {
+  const ray = (e, p) => p.map((v, i) => v - e[i]), eye = [0.3, 0.75, 0.9], k = await kitchen('cakecut'); await k.act({ act: 'cutting', eye, a: ray(eye, [0.21, 0.07, 0.01]), b: ray(eye, [0.21, 0.07, 0.27]), n: 1 }); k.run(100);
+  const cakes = k.pieces().filter((p) => p.vol > 2e-4); assert.equal(cakes.length, 2, 'the cake is halved'); for (const p of cakes) assert.ok(k.K.B[p.slot * 32 + 29] < 0.1, 'strawberry juice covers all of the cake');
+  const b = await kitchen('fruitsplash'); b.run(160); for (const p of b.pieces()) assert.ok(b.K.B[p.slot * 32 + 29] > 0.9, `${p.food.id} is dry in the water`);
+});

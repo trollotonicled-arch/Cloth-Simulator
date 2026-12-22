@@ -7,6 +7,8 @@
 
 const { PI, sin, cos, min, max, abs, floor, sqrt, hypot, atan2 } = Math;
 const axis = (x, y, z, a) => { const s = sin(a / 2); return [x * s, y * s, z * s, cos(a / 2)]; };
+// Lays an upright shape down along the horizontal direction (x, z).
+const turn = (x, z) => { const l = hypot(x, z); return axis(z / l, 0, -x / l, PI / 2); };
 const ease = (t) => { t = min(1, max(0, t)); return t * t * (3 - 2 * t); };
 const ID = [0, 0, 0, 1];
 
@@ -285,6 +287,25 @@ export const SCENES = [
         sheets: [{ kind: 'disc', r: R * 1.12, map: (x, z) => [x / 1.12, top - 0.2 * (1 - (x * x + z * z) / (R * 1.12) ** 2), z / 1.12], pin: (x, z) => (hypot(x, z) > R * 1.12 - 1e-3 ? 0 : -1) }],
         colliders: [plinth(t), torus(R + 0.0155, 0.014, [0, top + 0.003, 0], { mat: 'steel', ghost: true }), ...[0, 1, 2].map((i) => cylinder(0.011, top / 2, 0.004, [cos(i * 2.0944 + 0.5) * (R + 0.0275), top / 2, sin(i * 2.0944 + 0.5) * (R + 0.0275)], { mat: 'steel', ghost: true }))],
         water: { d: 0.0155, budget: 9000, tank: t, fill: [{ min: [-0.17, top - 0.12, -0.17], max: [0.17, top + 0.05, 0.17], fixed: true }] },
+      };
+    },
+  },
+  {
+    id: 'tank', name: 'Water tank', wet: true, note: 'A clear vinyl tank, full to the brim. Cut it and it jets; seal the cut and the pump fills it up again.',
+    fabric: 'vinyl', color: '#dceef2', env: 'studio', cam: { az: 26, el: 11, dist: 2.35, target: [0, 0.43, 0] }, size: 0.8, tool: 'cut', layers: 'front',
+    params: { substeps: 10, seep: 0, absorb: 0, cling: 0.12 }, meshScale: 0.55,
+    build: () => {
+      const y = 0.12, R = 0.19, H = 0.56, W = 2 * PI * R, at = -2.6, lo = y + 0.012, top = lo + H, t = { min: [-0.46, y, -0.46], max: [0.46, y + 0.16, 0.46], wall: 0.01 };
+      const ring = (a, r, h) => [cos(a) * r, h, sin(a) * r], steel = { mat: 'steel', ghost: true };
+      return {
+        // one sheet rolled into a tube: clamped to the foot, the rim and a strip down the seam
+        sheets: [{ kind: 'rect', w: W, h: H, map: (u, v) => ring(at + u / R, R, top - v), pin: (u, v) => (v < 1e-4 || top - v < y + 0.046 || u < 1e-4 || u > W - 1e-4 ? 0 : -1) }],
+        colliders: [plinth(t), cylinder(R - 0.0045, 0.025, 0.004, [0, y + 0.025, 0], { mat: 'marble' }),
+          torus(R + 0.0085, 0.005, [0, y + 0.028, 0], steel), torus(R + 0.007, 0.0085, [0, top + 0.0105, 0], steel), capsule(0.005, H / 2 - 0.01, ring(at, R + 0.0085, lo + H / 2), steel),
+          ...[0, 1, 2, 3].map((i) => cylinder(0.006, (top - y) / 2 + 0.004, 0.003, ring(at + PI / 4 + (i * PI) / 2, R + 0.0215, (top + y) / 2 + 0.004), steel)),
+          cylinder(0.011, 0.46, 0.003, [-0.3, 0.46 + y, -0.24], { mat: 'brass', ghost: true }), capsule(0.011, 0.192, [-0.15, 0.92 + y, -0.12], { quat: turn(0.78, 0.625), mat: 'brass', ghost: true }), cylinder(0.024, 0.03, 0.005, [0, 0.9 + y, 0], { mat: 'brass', ghost: true })],
+        shots: [{ t: 0.2, r: 0.036, mass: 0.05, pos: [0.06, top + 0.05, 0.05], vel: [0, 0, 0], mat: 'lacquer' }, { t: 0.5, r: 0.028, mass: 0.03, pos: [-0.07, top + 0.05, 0.02], vel: [0, 0, 0], mat: 'porcelain' }, { t: 0.8, r: 0.022, mass: 0.35, pos: [0.02, top + 0.05, -0.08], vel: [0, 0, 0], mat: 'brass' }],
+        water: { d: 0.0178, budget: 11500, tank: t, pump: true, keep: { r: R }, fill: [{ min: [-R + 0.011, y + 0.052, -R + 0.011], max: [R - 0.011, y + 0.052 + 0.485, R - 0.011], round: true }], emitters: [{ pos: [0, 0.865 + y, 0], dir: [0, -1, 0], r: 0.021, speed: 1.6, spread: 0.02 }] },
       };
     },
   },

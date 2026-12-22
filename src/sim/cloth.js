@@ -7,10 +7,10 @@ import { bakeSDF } from './sdf.js';
 const PR = ['gravity', 'substeps', 'density', 'kWarp', 'kWeft', 'kShear', 'kBend', 'damp', 'bendDamp', 'windX', 'windY', 'windZ',
   'gust', 'turb', 'turbScale', 'cd', 'cf', 'friction', 'self', 'selfThick', 'selfFric', 'thick', 'tear', 'tearRate', 'plastic',
   'yield', 'lra', 'floor', 'floorFriction', 'compress', 'vmax', 'spacing', 'blowOn', 'blowX', 'blowY', 'blowZ', 'blowDX', 'blowDY',
-  'blowDZ', 'blowSpeed', 'stretchDamp'];
+  'blowDZ', 'blowSpeed', 'stretchDamp', 'taut'];
 const PI_ = Object.fromEntries(PR.map((k, i) => [k, i]));
 // Mirrors the WP_* enum in water.c.
-const WP = ['spacing', 'viscosity', 'tension', 'waterWeight', 'seep', 'absorb', 'dryTime', 'clothDrag', 'pushX', 'pushZ', 'budget', 'floorLife', 'reach', 'pump', 'soak', 'foamRate', 'wallDrag', 'cling'];
+const WP = ['spacing', 'viscosity', 'tension', 'waterWeight', 'seep', 'absorb', 'dryTime', 'clothDrag', 'pushX', 'pushZ', 'budget', 'floorLife', 'reach', 'pump', 'soak', 'foamRate', 'wallDrag', 'cling', 'keepX', 'keepZ', 'keepR'];
 const WI = Object.fromEntries(WP.map((k, i) => [k, i]));
 const EMITTERS = 4, POUR = 3;       // the last emitter belongs to the pour tool
 
@@ -29,7 +29,7 @@ export const DEFAULTS = {
   gravity: 9.81, substeps: 18, density: 0.15, kWarp: 3000, kWeft: 3000, kShear: 60, kBend: 1.5e-5, damp: 0.12, bendDamp: 0.004,
   windSpeed: 0, windDir: 0, windLift: 0, gust: 0.5, turb: 0, turbScale: 0.6, cd: 1.3, cf: 0.05, friction: 0.45, selfCollision: true,
   selfThick: 0.006, selfFric: 0.35, thick: 0.004, tear: false, tearLimit: 0.25, tearRate: 24, plastic: 0, yield: 0.5, lra: true,
-  floor: true, floorFriction: 0.5, compress: 12, vmax: 14, stretchDamp: 0,
+  floor: true, floorFriction: 0.5, compress: 12, vmax: 14, stretchDamp: 0, taut: 0,
   waterLevel: 1, viscosity: 1.2, tension: 20, waterWeight: 1, seep: 0, absorb: 3, dryTime: 30, clothDrag: 0.25, cling: 0.3, wallDrag: 0, soak: 1.2, foamRate: 6,
   waves: 0, wavePeriod: 1.3, flow: 1, floorLife: 6,
 };
@@ -59,6 +59,7 @@ export class ClothSim {
     this.BE = new Int32Array(m, x.ptrBE(), (nv + nt) * 4);
     this.UF = new Int32Array(m, x.ptrUF(), nv);
     this.MKA = new Int32Array(m, x.ptrMKA(), 65536); this.MKB = new Int32Array(m, x.ptrMKB(), 65536);
+    this.ZA = new Int32Array(m, x.ptrZA(), 16384); this.ZB = new Int32Array(m, x.ptrZB(), 16384);
     this.PR = f(x.ptrPR(), 48);
     this.CO = f(x.ptrCO(), MAXCOL * 32);
     this.GP = f(x.ptrGP(), GROUPS * 8); this.GR = f(x.ptrGR(), GROUPS * 8);
@@ -69,7 +70,7 @@ export class ClothSim {
     this.maxV = nv; this.maxT = nt;
     this.p = { ...DEFAULTS };
     this.colliders = [];
-    this.undoStack = [];
+    this.undoStack = []; this.crumbs = [];
     this.topo = 0;
     this.time = 0;
     this.sdfCache = new Map();
@@ -81,7 +82,7 @@ export class ClothSim {
     this.p = { ...this.p, ...p };
     this.writeParams();
     const mat = ['density', 'kWarp', 'kWeft', 'kShear', 'plastic'].some((k) => before[k] !== this.p[k]);
-    if (before.lra !== this.p.lra && this.nv) this.x.refreshPins();
+    if ((before.lra !== this.p.lra || before.taut !== this.p.taut) && this.nv) this.x.refreshPins();
     if (mat && this.nv) this.x.refreshMaterial();
   }
 
@@ -108,18 +109,22 @@ export class ClothSim {
     this.TK.fill(0); this.EM.fill(0);
     if (w.tank) { const { min, max, wall = 0.01 } = w.tank; this.TK.set([1, ...min, ...max, wall]); }
     this.x.waterReset();
-    for (const { min, max, vel = [0, 0, 0], fixed } of w.fill || []) {
-      const top = fixed ? max[1] : Math.min(min[1] + (max[1] - min[1]) * this.p.waterLevel, w.tank ? w.tank.max[1] - w.d : 9);
-      this.x.waterFill(...min, max[0], top, max[2], ...vel);
+    W('keepX', w.keep?.x || 0); W('keepZ', w.keep?.z || 0); W('keepR', w.keep?.r || 0);
+    for (const { min, max, vel = [0, 0, 0], fixed, round } of w.fill || []) {
+      const top = fixed ? max[1] : Math.min(min[1] + (max[1] - min[1]) * this.p.waterLevel, w.tank && !w.keep ? w.tank.max[1] - w.d : 9);
+      this.x.waterFill(...min, max[0], top, max[2], ...vel, round ? 1 : 0);
     }
     if (w.fill) this.x.waterRelax(25);
+    if (w.keep) { w.full = this.x.waterKept(); w.low = false; }
     this.runWater();
   }
   // Emitters switch on and off with the scene clock; waves rock the water sideways.
   runWater() {
     const w = this.water, t = this.time; if (!w) return;
+    // a float valve: the vessel is topped up when it has lost water, until it is full again
+    if (w.keep) { const n = this.x.waterKept(); w.low = n < w.full * (w.low ? 0.995 : 0.965); }
     (w.emitters || []).forEach((e, i) => {
-      const [a, b] = e.on || [0, 1e9], on = t >= a && t < b && this.p.flow > 0, s = e.speed * Math.max(this.p.flow, 0.05) ** 0.5;
+      const [a, b] = e.on || [0, 1e9], on = t >= a && t < b && this.p.flow > 0 && (!w.keep || w.low), s = e.speed * Math.max(this.p.flow, 0.05) ** 0.5;
       this.EM.set([on ? 1 : 0, ...e.pos, ...e.dir, e.r * Math.max(this.p.flow, 0.05) ** 0.25, s], i * 12); this.EM[i * 12 + 10] = e.spread ?? 0.1;
     });
     const a = this.p.waves + (w.waves || 0), T = this.p.wavePeriod;
@@ -134,8 +139,8 @@ export class ClothSim {
   // ------------------------------------------------------------------ scene
   load(sceneId, res = 128, detail = 1) {
     const def = sceneById(sceneId), s = def.build();
-    this.def = def; this.scene = s; this.time = 0; this.undoStack = [];
-    this.x.grabEnd(); this.x.setMarks(0); this.blow(null);
+    this.def = def; this.scene = s; this.time = 0; this.undoStack = []; this.crumbs = [];
+    this.x.grabEnd(); this.x.setMarks(0); this.x.setNZip(0); this.blow(null);
     this.shots = (s.shots || []).map((q) => ({ ...q }));
 
     // One spacing for every sheet keeps the solver conditioning uniform.
@@ -311,7 +316,7 @@ export class ClothSim {
     const n = this.nv * 4, m = this.x.getNMark();
     return {
       nv: this.nv, nt: this.nt, P: this.P.slice(0, n), V: this.V.slice(0, n), R: this.R.slice(0, n), PL: this.PL.slice(0, n),
-      FL: this.FL.slice(0, this.nv), WT: this.WT.slice(0, this.nv), TR: this.TR.slice(0, this.nt * 3), A: this.MKA.slice(0, m), B: this.MKB.slice(0, m),
+      FL: this.FL.slice(0, this.nv), WT: this.WT.slice(0, this.nv), TR: this.TR.slice(0, this.nt * 3), A: this.MKA.slice(0, m), B: this.MKB.slice(0, m), crumbs: this.crumbs.slice(),
     };
   }
 
@@ -320,20 +325,48 @@ export class ClothSim {
   undo() {
     const s = this.undoStack.pop();
     if (!s) return false;
-    this.x.grabEnd();
+    this.x.grabEnd(); this.x.setNZip(0);
     this.P.set(s.P); this.Q.set(s.P); this.V.set(s.V); this.R.set(s.R); this.PL.set(s.PL); this.FL.set(s.FL); this.WT.set(s.WT); this.TR.set(s.TR);
     this.MKA.set(s.A); this.MKB.set(s.B); this.x.setMarks(s.A.length);
-    this.x.setCounts(s.nv, s.nt);
+    this.crumbs = s.crumbs; this.x.setCounts(s.nv, s.nt);
     this.x.rebuild();
     this.syncCounts();
     return true;
   }
 
-  cutBegin() { this.pushUndo(); this.x.cutBegin(); }
+  // front: leave the layers behind the first one alone
+  cutBegin(front = false) { this.pushUndo(); this.x.cutBegin(front ? 1 : 0); }
   cutSegment(eye, a, b) {
     const n = this.x.cutSegment(...eye, ...a, ...b);
     if (n) this.syncCounts();
     return n;
+  }
+  // Closes open edges near a ray; the solver draws them together and welds them over the next frames.
+  seal(eye, dir, r) {
+    this.returnCrumbs((x, y, z) => { const a = x - eye[0], b = y - eye[1], c = z - eye[2], t = a * dir[0] + b * dir[1] + c * dir[2]; return t > 0 && a * a + b * b + c * c - t * t < r * r; });
+    const n = this.x.sealAt(...eye, ...dir, r);
+    if (this.x.getNV() !== this.nv) this.syncCounts();
+    return n;
+  }
+  sealAll() { this.returnCrumbs(() => true); const n = this.x.sealAll(); if (this.x.getNV() !== this.nv) this.syncCounts(); return n; }
+  // Specks that were dropped where cuts crossed come back at the rim they belong to, or sealing would leave pinholes.
+  returnCrumbs(near) {
+    if (!this.crumbs.length || this.nv > this.maxV - 4096) return;
+    const { P, R, BE } = this, key = (r, i) => `${r[i]},${r[i + 1]}`, rim = new Map();
+    for (let e = 0, n = this.x.getNBE() * 4; e < n; e += 4) for (let k = 0; k < 2; k++) rim.set(key(R, BE[e + k] * 4), BE[e + k] * 4);
+    const nv = this.nv;
+    this.crumbs = this.crumbs.filter((c) => {
+      const at = c.v.map((q) => rim.get(key(q.R, 0))), here = at.filter((i) => i !== undefined);
+      if (here.length < 2 || here.filter((i) => near(P[i], P[i + 1], P[i + 2])).length < 2) return true;
+      const mid = [0, 1, 2].map((k) => here.reduce((a, i) => a + P[i + k], 0) / here.length), base = this.nv;
+      c.v.forEach((q, k) => {
+        const i = this.nv++, o = i * 4, f = at[k], p = f === undefined ? mid : [P[f], P[f + 1], P[f + 2]];
+        P.set([...p, 1], o); this.Q.set([...p, 1], o); this.V.fill(0, o, o + 4); R.set(q.R, o); this.PL.fill(0, o, o + 4); this.FL[i] = q.F; this.WT[i] = f === undefined ? 0 : this.WT[f >> 2];
+      });
+      for (const [a, b, d] of c.t) this.addTri(base + a, base + b, base + d);
+      return false;
+    });
+    if (this.nv !== nv) { this.x.setCounts(this.nv, this.nt); this.x.rebuild(); this.syncCounts(); this.returnCrumbs(near); }      // the next speck may belong beside this one
   }
   // Drops the specks that self-crossing strokes leave behind: loose pieces smaller than about one mesh cell.
   sweepCrumbs() {
@@ -345,6 +378,12 @@ export class ClothSim {
     }
     const limit = 1.3 * this.spacing ** 2, drop = new Set([...area].filter(([, a]) => a < limit).map(([k]) => k));
     if (!drop.size) return 0;
+    for (const k of drop) {
+      const v = [], t = [], id = new Map();
+      for (let i = 0; i < this.nv; i++) if (UF[i] === k) { id.set(i, v.length); v.push({ R: R.slice(i * 4, i * 4 + 4), F: this.FL[i] & F_BORDER }); }
+      for (let q = 0; q < this.nt * 3; q += 3) if (UF[TR[q]] === k) t.push([id.get(TR[q]), id.get(TR[q + 1]), id.get(TR[q + 2])]);
+      this.crumbs.push({ v, t });
+    }
     const map = new Int32Array(this.nv).fill(-1); let n = 0, m = 0;
     for (let i = 0; i < this.nv; i++) if (!drop.has(UF[i])) map[i] = n++;
     for (let i = 0; i < this.nv; i++) {
@@ -355,6 +394,9 @@ export class ClothSim {
     for (let t = 0; t < this.nt * 3; t += 3) if (map[TR[t]] >= 0) { for (let k = 0; k < 3; k++) TR[m + k] = map[TR[t + k]]; m += 3; }
     let q = 0; const marks = this.x.getNMark();
     for (let i = 0; i < marks; i++) { const a = map[this.MKA[i]], b = map[this.MKB[i]]; if (a >= 0 && b >= 0) { this.MKA[q] = a; this.MKB[q++] = b; } }
+    let z = 0; const zips = this.x.getNZip();
+    for (let i = 0; i < zips; i++) { const a = map[this.ZA[i]], b = map[this.ZB[i]]; if (a < 0 || b < 0) this.ZA[i] = this.ZB[i] = -1; else { this.ZA[i] = a; this.ZB[i] = b; z++; } }
+    if (z < zips) this.x.setNZip(0);      // a zip lost its partner: whatever is still open can be sealed again
     this.x.setMarks(q); this.x.setCounts(n, m / 3); this.x.rebuild(); this.syncCounts();
     return drop.size;
   }

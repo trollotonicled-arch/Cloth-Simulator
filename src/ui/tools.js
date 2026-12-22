@@ -70,7 +70,7 @@ export class Tools {
 
   move(e) {
     const p = this.local(e);
-    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (['punch', 'pin', 'ball', 'blow', 'pour'].includes(S.tool)) this.app.wake(); return; }
+    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (['punch', 'seal', 'pin', 'ball', 'blow', 'pour'].includes(S.tool)) this.app.wake(); return; }
     this.pointers.set(e.pointerId, p); this.hover = p;
     const c = this.app.camera, dx = p[0] - (this.last?.[0] ?? p[0]), dy = p[1] - (this.last?.[1] ?? p[1]);
     switch (this.mode) {
@@ -85,6 +85,7 @@ export class Tools {
       case 'grab': this.app.send({ type: 'drag', p: this.atDepth(p, this.depth) }); break;
       case 'cut': for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) this.slice(this.local(q)); break;
       case 'line': this.lineEnd = p; break;
+      case 'seal': this.brush(p); break;
       case 'blow': this.puff(p); break;
       case 'pour': this.stream(p); break;
       default: break;
@@ -107,6 +108,7 @@ export class Tools {
     if (this.mode === 'blow') this.app.send({ type: 'blow', on: false });
     if (this.mode === 'pour') this.app.send({ type: 'pour', on: false });
     if (this.mode === 'cut') this.app.send({ type: 'cutEnd' });
+    if (this.mode === 'seal') this.app.send({ type: 'sealEnd' });
     this.mode = null; this.lineStart = this.cutLast = null;
   }
 
@@ -128,7 +130,7 @@ export class Tools {
     this.mode = 'grab'; this.depth = this.app.camera.depth(q.p);
     this.app.send({ type: 'grab', p: q.p, r: S.grabSize });
   }
-  knife(p) { this.mode = 'cut'; this.app.send({ type: 'cutBegin' }); this.cutLast = p; this.trail.push({ p, t: performance.now(), start: true }); }
+  knife(p) { this.mode = 'cut'; this.app.send({ type: 'cutBegin', front: S.cutLayers === 'front' }); this.cutLast = p; this.trail.push({ p, t: performance.now(), start: true }); }
   slice(p) {
     const a = this.cutLast; if (!a || Math.hypot(p[0] - a[0], p[1] - a[1]) < 3) return;
     this.app.send({ type: 'cut', eye: this.app.camera.eye, a: this.ray(a), b: this.ray(p) });
@@ -140,14 +142,22 @@ export class Tools {
     for (let i = 1; i < pts.length; i++) { const [a, b] = [pts[i - 1], pts[i]], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 28)); for (let k = i > 1 ? 1 : 0; k <= n; k++) out.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]); }
     if (out.length < 2 || (close && Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]) < 6)) return;
     const t = performance.now(); out.forEach((q, i) => this.trail.push({ p: q, t, start: !i }));
-    this.app.send({ type: 'cutPath', eye: this.app.camera.eye, dirs: out.map((q) => this.ray(q)) });
+    this.app.send({ type: 'cutPath', front: S.cutLayers === 'front', eye: this.app.camera.eye, dirs: out.map((q) => this.ray(q)) });
   }
   punch() { this.mode = 'punch'; }
+  // Size on screen of a length at the depth of what lies under the pointer.
+  span(size, q) { const c = this.app.camera; return (size / ((q ? c.depth(q.p) : c.now.dist) * Math.tan((c.fov * Math.PI) / 360))) * (this.h / 2); }
+  seal(p) { this.mode = 'seal'; this.app.send({ type: 'sealBegin' }); this.sealLast = null; this.brush(p); }
+  brush(p) {
+    const a = this.sealLast || p, d = Math.hypot(p[0] - a[0], p[1] - a[1]), n = Math.min(24, Math.ceil(d / Math.max(4, this.span(S.sealSize, this.pick(p)) * 0.6)));
+    const dirs = n ? Array.from({ length: n }, (_, i) => this.ray([a[0] + ((p[0] - a[0]) * (i + 1)) / n, a[1] + ((p[1] - a[1]) * (i + 1)) / n])) : [this.ray(p)];
+    this.sealLast = p; this.app.send({ type: 'seal', eye: this.app.camera.eye, dirs, r: S.sealSize });
+  }
   punchShape(p) {
-    const c = this.app.camera, q = this.pick(p), depth = q ? c.depth(q.p) : c.now.dist, r = (S.punchSize / (depth * Math.tan((c.fov * Math.PI) / 360))) * (this.h / 2);
+    const q = this.pick(p), r = this.span(S.punchSize, q);
     return { hit: !!q, pts: outline(S.shape).map(([x, y]) => [p[0] + x * r, p[1] - y * r]) };
   }
-  stamp(p) { if (!p) return; const s = this.punchShape(p); if (s.hit) { const t = performance.now(); s.pts.forEach((q, i) => this.trail.push({ p: q, t, start: !i })); this.app.send({ type: 'cutPath', eye: this.app.camera.eye, dirs: s.pts.map((q) => this.ray(q)) }); } }
+  stamp(p) { if (!p) return; const s = this.punchShape(p); if (s.hit) { const t = performance.now(); s.pts.forEach((q, i) => this.trail.push({ p: q, t, start: !i })); this.app.send({ type: 'cutPath', front: S.cutLayers === 'front', eye: this.app.camera.eye, dirs: s.pts.map((q) => this.ray(q)) }); } }
   pin(p) { const q = this.pick(p); if (q) this.app.send({ type: 'pin', p: q.p, r: S.pinSize, mode: 0 }); else this.mode = 'orbit'; }
   blow(p) { this.mode = 'blow'; this.puff(p); }
   puff(p) { this.app.send({ type: 'blow', on: true, o: this.app.camera.eye, d: this.ray(p), speed: S.blowPower }); }
@@ -186,6 +196,14 @@ export class Tools {
     if (this.mode === 'line') dash(() => { g.beginPath(); g.moveTo(...this.lineStart); g.lineTo(...this.lineEnd); });
     const p = this.hover;
     if (p && S.tool === 'punch' && (!this.mode || this.mode === 'punch')) { const s = this.punchShape(p); g.globalAlpha = s.hit ? 1 : 0.35; dash(() => { g.beginPath(); s.pts.forEach((q, i) => (i ? g.lineTo(...q) : g.moveTo(...q))); }); g.globalAlpha = 1; }
+    if (S.tool === 'seal') {
+      const m = this.app.mesh(), E = m.edges, c = this.app.camera, at = (i) => { const q = c.project([m.P[i * 4], m.P[i * 4 + 1], m.P[i * 4 + 2]]); return q && [((q[0] + 1) / 2) * this.w, ((1 - q[1]) / 2) * this.h]; };
+      if (E && m.P) {
+        g.beginPath(); for (let i = 0; i < E.length; i += 4) if (E[i + 3]) { const a = at(E[i]), b = at(E[i + 1]); if (a && b) { g.moveTo(...a); g.lineTo(...b); } }
+        g.lineWidth = 3.4; g.strokeStyle = 'rgba(0,0,0,.4)'; g.stroke(); g.lineWidth = 1.8; g.strokeStyle = '#ffc857'; g.stroke();
+      }
+      if (p && (!this.mode || this.mode === 'seal')) dash(() => { g.beginPath(); g.arc(...p, Math.max(5, this.span(S.sealSize, this.pick(p))), 0, TAU); });
+    }
     if (p && this.mode === 'blow') { const r = 16 + ((now / 14) % 26); g.strokeStyle = `rgba(255,255,255,${0.7 * (1 - (r - 16) / 26)})`; g.lineWidth = 1.5; g.beginPath(); g.arc(...p, r, 0, TAU); g.stroke(); }
     if (p && this.mode === 'pour') { g.strokeStyle = 'rgba(150,215,235,.85)'; g.lineWidth = 1.5; for (let i = 0; i < 2; i++) { const k = ((now / 700) + i * 0.5) % 1; g.globalAlpha = 1 - k; g.beginPath(); g.ellipse(p[0], p[1], 6 + k * 18, 3 + k * 8, 0, 0, TAU); g.stroke(); } g.globalAlpha = 1; }
     if (S.tool === 'pin') {

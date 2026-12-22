@@ -3,10 +3,10 @@
 // phys: density kg/m2, warp/weft/shear membrane stiffness N/m, bend rigidity N m
 // look: weave geometry (threads per tile, pitch in metres), microfacet and sheen parameters
 
-const P = (density, warp, weft, shear, bend, o = {}) => ({ density, kWarp: warp, kWeft: weft, kShear: shear, kBend: bend, bendDamp: 0.004, stretchDamp: 0, compress: 12, friction: 0.45, selfFric: 0.35, cd: 1.3, cf: 0.05, plastic: 0, yield: 0.5, tearLimit: 0.25, ...o });
+const P = (density, warp, weft, shear, bend, o = {}) => ({ density, kWarp: warp, kWeft: weft, kShear: shear, kBend: bend, bendDamp: 0.004, stretchDamp: 0, compress: 12, friction: 0.45, selfFric: 0.35, cd: 1.3, cf: 0.05, plastic: 0, yield: 0.5, tearLimit: 0.25, taut: 0, ...o });
 
 const base = {
-  weaveDepth: 1, weaveOpen: 0, gaps: 0, opacity: 1, roughness: 0.6, anisotropy: 0, specular: 0.04, specTint: 0, metal: 0, coat: 0,
+  weaveDepth: 1, weaveOpen: 0, gaps: 0, opacity: 1, film: 0, roughness: 0.6, anisotropy: 0, specular: 0.04, specTint: 0, metal: 0, coat: 0,
   sheen: 0.12, sheenColor: '#ffffff', sheenRoughness: 0.45, translucency: 0.2, fuzz: 0.2, slub: 0.2, crumple: 0.5, hem: 0.012, thickness: 0.0009,
   fray: 0.006, yarn: 0.00035, weftColor: '#ffffff', weftMix: 0, print: 'solid', printSize: 0.2, colors: ['#8a8a8a', '#ffffff', '#222222'],
 };
@@ -53,6 +53,8 @@ export const FABRICS = [
     look: L({ weave: W('ripstop', 48, 0.00045, 0, 0.05), weaveDepth: 0.55, roughness: 0.42, specular: 0.055, sheen: 0.03, translucency: 0.45, fuzz: 0, slub: 0.04, crumple: 0.7, thickness: 0.0004, hem: 0.012, fray: 0.002, colors: ['#c22a1f', '#f0ede6', '#1d3a6b'] }) },
   { id: 'latex', name: 'Latex sheet', group: 'Technical', phys: P(0.4, 130, 130, 70, 1.4e-5, { compress: 2, friction: 1.1, selfFric: 0.9, stretchDamp: 0.002, tearLimit: 1.6 }),
     look: L({ weave: W('smooth', 8, 0.004), weaveDepth: 0.05, roughness: 0.30, specular: 0.045, coat: 0.65, sheen: 0, translucency: 0.10, fuzz: 0, slub: 0, crumple: 0.05, thickness: 0.0008, hem: 0, fray: 0, colors: ['#17181a', '#b3122b', '#4a4c50'] }) },
+  { id: 'vinyl', name: 'Clear vinyl', group: 'Technical', phys: P(1.2, 60000, 60000, 20000, 4e-4, { taut: 6, friction: 0.6, selfFric: 0.5, bendDamp: 0.008, tearLimit: 0.6 }),
+    look: L({ weave: W('smooth', 8, 0.004), weaveDepth: 0.02, opacity: 0.1, film: 1, roughness: 0.2, specular: 0.05, sheen: 0, translucency: 0.9, fuzz: 0, slub: 0, crumple: 0.12, thickness: 0.0014, hem: 0.013, fray: 0, colors: ['#dceef2', '#8fd3e6', '#3a6f86'] }) },
   { id: 'lame', name: 'Gold lam\u00e9', group: 'Technical', phys: P(0.12, 3600, 3600, 60, 9e-6, { friction: 0.25, selfFric: 0.2 }),
     look: L({ weave: W('plain', 48, 0.0005, 0, 0.2), weaveDepth: 0.7, roughness: 0.36, anisotropy: 0.2, metal: 0.92, specular: 0.5, sheen: 0, translucency: 0, fuzz: 0, slub: 0.05, crumple: 0.9, thickness: 0.0005, hem: 0.006, fray: 0.003, colors: ['#d8a441', '#f3deb0', '#7b5516'] }) },
   { id: 'paper', name: 'Paper', group: 'Technical', phys: P(0.09, 22000, 22000, 9000, 4.5e-4, { plastic: 0.22, yield: 0.12, friction: 0.4, cd: 1.5, tearLimit: 0.06, compress: 1.5 }),

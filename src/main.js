@@ -51,7 +51,7 @@ function receive(m) {
       busy = false; force = false;
       const n = m.nv * 4, f = new Float32Array(m.buf);
       if (m.solids) renderer.setSolids(m.solids);
-      if (m.topo) { renderer.setTopology(m.topo); mesh.tri = m.topo.tri; mesh.nt = m.topo.tri.length / 3; }
+      if (m.topo) { renderer.setTopology(m.topo); mesh.tri = m.topo.tri; mesh.edges = m.topo.edges; mesh.nt = m.topo.tri.length / 3; }
       if (m.pins) mesh.pins = m.pins;
       renderer.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box, m.spacing);
       mesh.P = f; renderer.moveSolids(m.tr);
@@ -72,6 +72,7 @@ function receive(m) {
         if (want < m.res * 0.93 || want > m.res * 1.1) { auto[k] = want; startScene(false); break; }
       }
       simMs = m.ms; loading = false; acc = 0; $('loading').classList.add('done'); wake(); break;
+    case 'sealed': if (!m.n) hint(m.all ? 'There is no open cut to seal.' : 'No open cut under the brush.', 2600); else if (S.paused) hint('The cut closes as soon as the scene plays.', 3200); break;
     case 'idle': busy = false; force = false; break;
     case 'error': busy = false; loading = false; console.error(m.message); $('loading').classList.add('done'); hint('The solver hit an error. Reset the scene to carry on.'); break;
     default: break;
@@ -132,6 +133,7 @@ const actions = {
   speed() { S.speed = SPEEDS[(SPEEDS.indexOf(S.speed) + 1) % SPEEDS.length]; syncTransport(); },
   reset() { startScene(); },
   undo() { if (undoCount) send({ type: 'undo' }); },
+  sealAll() { send({ type: 'sealAll' }); },
   drain() { send({ type: 'drain' }); },
   unpinAll() { send({ type: 'unpinAll' }); },
   view() { S.view = String((+S.view + 1) % 4); changed('view'); panel.sync(); hint(['Rendered', 'Stretch map', 'Wireframe', 'Clay'][+S.view], 1400); },
@@ -155,7 +157,7 @@ let panelBtn;
 function buildTransport() {
   const b = (id, label, icon, key, cls) => h('button', { type: 'button', title: key ? `${label} (${key})` : label, 'aria-label': label, html: icon, class: cls, onclick: () => actions[id]() });
   const sep = () => h('span', { class: 'sep' });
-  playBtn = b('pause', 'Pause', ICONS.pause, 'Space'); undoBtn = b('undo', 'Undo cut', ICONS.undo, 'Z');
+  playBtn = b('pause', 'Pause', ICONS.pause, 'Space'); undoBtn = b('undo', 'Undo', ICONS.undo, 'Z');
   speedBtn = b('speed', 'Playback speed', '', 'S'); speedBtn.className = 'speed';
   recBtn = b('record', 'Record video', ICONS.record, 'V', 'wide'); panelBtn = b('panel', 'Settings', ICONS.panel, 'U');
   panelBtn.setAttribute('aria-pressed', !app.classList.contains('nopanel'));
@@ -283,7 +285,7 @@ function loop(now) {
 }
 
 // -------------------------------------------------------------------- keys
-const KEYS = [...TOOLS.map((t) => [t.key.toLowerCase(), () => setTool(t.id), t.name]), [' ', actions.pause, 'Pause'], ['.', actions.step, 'Step'], ['z', actions.undo, 'Undo cut'], ['r', actions.reset, 'Restart'], ['s', actions.speed, 'Speed'],
+const KEYS = [...TOOLS.map((t) => [t.key.toLowerCase(), () => setTool(t.id), t.name]), [' ', actions.pause, 'Pause'], ['.', actions.step, 'Step'], ['z', actions.undo, 'Undo'], ['r', actions.reset, 'Restart'], ['s', actions.speed, 'Speed'],
   ['f', () => (photo ? leavePhoto() : enterPhoto()), 'Photo mode'], ['i', actions.save, 'Save image'], ['v', actions.record, 'Record'], ['m', actions.view, 'Next view'], ['n', actions.random, 'Random look'], ['0', actions.home, 'Reset view'], ['u', actions.panel, 'Settings'], ['?', actions.help, 'Controls'],
   ['[', () => size(1 / 1.15), 'Smaller tool'], [']', () => size(1.15), 'Larger tool']];
 function size(f) { const t = TOOLS.find((x) => x.id === S.tool), c = t.items.find((x) => x.t === 'slider'); if (c) { S[c.k] = clamp(S[c.k] * f, c.min, c.max); panel.sync(); wake(); } }

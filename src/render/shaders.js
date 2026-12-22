@@ -293,6 +293,8 @@ uniform vec3 uWeft; uniform float uWeftMix;
 uniform float uRough, uAniso, uSpec, uSpecTint, uMetal, uCoat;
 uniform vec3 uSheen; uniform float uSheenRough;
 uniform float uTrans, uOpacity, uGaps, uFuzz, uSlub, uCrumple, uHem;
+uniform float uFilm;                // clear sheet: highlights stay bright however thin it is
+uniform int uLayer; uniform sampler2D uFront, uBeads; uniform float uFrontPad;   // 1: leave out what lies in front of water, 2: only that
 uniform float uClip;                // mirror pass: discard below the floor
 uniform int uBlend;                 // sheer fabric: one sorted, blended surface instead of two shells
 uniform int uView;                  // 0 shaded, 1 tension, 2 wireframe, 3 clay
@@ -314,6 +316,12 @@ vec2 crumple(vec2 p, float k) {
 
 void main() {
   if (vPos.y < uClip) discard;
+  if (uLayer > 0) {
+    float near = 1e4, bead = texelFetch(uBeads, ivec2(gl_FragCoord.xy), 0).z; ivec2 sz = textureSize(uFront, 0), g = ivec2(floor(gl_FragCoord.xy / vec2(textureSize(uBeads, 0)) * vec2(sz) - 0.5));
+    for (int i = 0; i < 4; i++) near = min(near, texelFetch(uFront, clamp(g + ivec2(i & 1, i >> 1), ivec2(0), sz - 1), 0).r);
+    near += uFrontPad; if (bead > 0.0) near = min(near, bead);
+    if ((near < 1e3 && length(uEye - vPos) < near) != (uLayer == 2)) discard;
+  }
   vec3 V = normalize(uEye - vPos), N = normalize(vN), G; float hand = uHand;
   #ifndef FRAY
   if (uBlend == 1 && vCut < 0.5 && !gl_FrontFacing) { N = -N; hand = -hand; }
@@ -323,7 +331,7 @@ void main() {
   vec3 B = cross(N, T) * hand;
   float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy);
   int sheet = int(vUv.z + 0.5) & 3;
-  float wet = smoothstep(0.03, 0.75, vT.w + (texture(uWeaveB, vUv.xy / uTile * 0.31).w - 0.5) * 0.12 * step(0.01, vT.w));
+  float wet = (1.0 - uFilm) * smoothstep(0.03, 0.75, vT.w + (texture(uWeaveB, vUv.xy / uTile * 0.31).w - 0.5) * 0.12 * step(0.01, vT.w));
 
   // ---- weave: slopes, their second moments, yarn id, coverage, height
   vec2 wuv = vUv.xy / uTile;
@@ -341,7 +349,8 @@ void main() {
   #else
     edge = step(0.5, vCut);
     float alpha = mix(1.0, cover, uGaps) * uOpacity;
-    alpha = mix(alpha, max(alpha, 0.85), edge);
+    alpha = mix(alpha, max(alpha, mix(0.85, 0.4, uFilm)), edge);
+    if (uFilm > 0.0) alpha = 1.0 - pow(1.0 - alpha, 1.0 / max(abs(dot(N, V)), 0.12));      // a longer way through at a slant
     // hem: folded, stitched border on the original outline
     float hd = vUv.w;
     if (uHem > 0.0 && edge < 0.5) {
@@ -355,6 +364,7 @@ void main() {
       alpha = mix(alpha, 1.0 - (1.0 - alpha) * (1.0 - alpha), in1);
       hemLine -= st * 0.5;
     }
+    if (uClip > -10.0 && alpha < noise) discard;
     if (alpha < 0.999 && uBlend == 0) { alpha = sat(alpha + (noise - 0.5) * 0.25); if (alpha < 0.03) discard; }
     slope += crumple(vUv.xy * 38.0 + 7.0, 0.05 * uCrumple);
     // compression along a thread direction shows as fine buckles across it
@@ -453,7 +463,8 @@ void main() {
   spc += env / ew * specOcc * (f0 * ab.x + ab.y * sat(lum(f0) * 25.0));
   if (coat > 0.0) spc += envSpec(R, 0.24) * specOcc * coat * (0.04 * envBRDF(0.24, nv).x + envBRDF(0.24, nv).y);
 
-  vec3 col = (diffuse * dif + transCol * tra) / PI * sheenLoss + spc * (uMetal > 0.0 ? 1.0 : cavity) + sheen * shn / PI;
+  spc *= uMetal > 0.0 ? 1.0 : cavity;
+  vec3 col = (diffuse * dif + transCol * tra) / PI * sheenLoss + spc + sheen * shn / PI;
 
   #ifndef FRAY
     if (uView == 2 || uView == 1) {
@@ -462,8 +473,15 @@ void main() {
       if (edge < 0.5) col = mix(col, uView == 2 ? vec3(0.004) : col * 0.55, l * (uView == 2 ? 0.8 : 0.5));
     }
   #endif
+  #ifndef FRAY
+  if (uBlend == 1) { frag = vec4(col * alpha + spc * (1.0 - alpha) * uFilm, 1.0 - (1.0 - alpha) * (1.0 - uFilm * sat(0.05 * ab.x + ab.y))); return; }
+  #endif
   frag = vec4(col, uClip > -10.0 ? 1.0 : alpha);
 }`;
+
+export const VEIL_FS = COMMON + `
+in vec3 vPos, vN; uniform vec3 uEye; out vec4 frag;
+void main() { frag = vec4(normalize(vN), length(uEye - vPos)); }`;
 
 // ----------------------------------------------------------- solid objects --
 export const SOLID_VS = `

@@ -109,3 +109,48 @@ test('punched shapes leave exactly one hole and one offcut', async () => {
     assert.equal(s.stats().pieces, 2, `${shape} at ${res}`); assert.ok(finite(s));
   }
 });
+
+// Seals everything and runs until the cloth is whole again.
+function heal(s) { const n = s.sealAll(); let f = 0; while (s.x.getNZip() && f < 400) { s.step(); f++; } for (let i = 0; i < 20; i++) s.step(); return { n, f }; }
+
+test('sealing closes every kind of cut and gives back the whole cloth', async () => {
+  const s = await ClothSim.create();
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647), scribble = [];
+  for (let k = 0; k < 6; k++) { let p = [rnd() - 0.5, 0.6 + rnd()], a = rnd() * 6; const pts = [p]; for (let i = 0; i < 40; i++) { a += (rnd() - 0.5) * 1.6; p = [p[0] + Math.cos(a) * 0.03, p[1] + Math.sin(a) * 0.03]; pts.push(p); } scribble.push(pts); }
+  const cuts = {
+    slit: [line([-0.3, 0.9], [0.35, 1.13], 25)], across: [line([-1, 0.98], [1, 1.1], 60)], cross: [line([-0.6, 0.5], [0.6, 1.5], 30), line([-0.6, 1.5], [0.6, 0.5], 30)],
+    circle: [circle([0.05, 1.02], 0.22, 48)], star: [outline('star').map(([x, y]) => [x * 0.15, 1 + y * 0.15])], scribble,
+  };
+  for (const [name, strokes] of Object.entries(cuts)) {
+    s.load('frame', 64); const a0 = area(s);
+    for (const c of strokes) { assert.ok(stroke(s, c) > 0, `${name} cuts`); s.sweepCrumbs(); }
+    for (let i = 0; i < 45; i++) s.step();      // long enough for loose pieces to fall
+    assert.ok(s.x.openRims() > 0, `${name} is open`);
+    const { n, f } = heal(s); assert.ok(n > 0, name); checkMesh(s, name); assert.ok(finite(s));
+    assert.equal(s.x.openRims(), 0, `${name}: open edges left after ${f} frames`); assert.equal(s.stats().pieces, 1, name);
+    assert.ok(Math.abs(area(s) - a0) / a0 < 1e-6, `${name}: area changed by ${(area(s) - a0) / a0}`);
+  }
+  assert.equal(s.sealAll(), 0, 'nothing is left to seal');
+});
+
+test('the seal brush closes only what it touches, and undo opens it again', async () => {
+  const s = await ClothSim.create(), eye = [0, 1, 3], dir = (x, y) => { const d = [x, y - 1, -3], l = Math.hypot(...d); return d.map((v) => v / l); };
+  s.load('frame', 64); stroke(s, line([-0.5, 1.2], [-0.15, 1.2], 20)); stroke(s, line([0.15, 1.2], [0.5, 1.2], 20)); const open = s.x.openRims(), nv = s.nv;
+  assert.equal(s.seal(eye, dir(0, 0.7), 0.03), 0, 'a miss does nothing');
+  s.pushUndo(); for (let i = 0; i <= 20; i++) s.seal(eye, dir(-0.52 + i * 0.02, 1.2), 0.03);
+  for (let i = 0; i < 40; i++) s.step();
+  assert.ok(Math.abs(s.x.openRims() - open / 2) <= 2, `${s.x.openRims()} of ${open} edges open, half expected`); checkMesh(s, 'brush');
+  s.undo(); assert.equal(s.nv, nv); assert.equal(s.x.openRims(), open, 'undo brings the cut back'); checkMesh(s, 'undo');
+  heal(s); assert.equal(s.x.openRims(), 0);
+});
+
+test('a cut can be kept to the front layer', async () => {
+  for (const front of [false, true]) {
+    const s = await ClothSim.create(); s.load('tank', 64);
+    const eye = [0.97, 0.88, 2], dir = (a, y) => { const d = [Math.cos(a) * 0.19 - eye[0], y - eye[1], Math.sin(a) * 0.19 - eye[2]], l = Math.hypot(...d); return d.map((v) => v / l); };
+    s.cutBegin(front); let n = 0; for (let i = 0; i < 16; i++) n += s.cutSegment(eye, dir(0.9 + i * 0.02, 0.38), dir(0.92 + i * 0.02, 0.38));
+    assert.ok(n > 0, 'the cut lands'); checkMesh(s, `front ${front}`);
+    let back = 0; for (let e = 0; e < s.x.getNBE(); e++) if (s.BE[e * 4 + 3]) { const i = s.BE[e * 4] * 4; if (s.P[i] * eye[0] + s.P[i + 2] * eye[2] < 0) back++; }
+    if (front) assert.equal(back, 0, 'the far wall is whole'); else assert.ok(back > 0, 'the cut goes through both walls');
+  }
+});

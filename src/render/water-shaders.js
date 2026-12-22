@@ -241,6 +241,7 @@ uniform sampler2D uScene, uSceneZ, uSpan, uDrops;
 uniform mat4 uViewProj, uInvViewProj; uniform vec2 uRes; uniform vec3 uRight, uUp, uFloorLit;
 uniform vec3 uScatter, uFoamCol; uniform float uMurk, uFoam, uPixel, uGlass, uWet, uFade, uNear, uFar;
 uniform vec3 uHi;
+uniform sampler2D uVeilA, uVeilB; uniform float uVeil;      // see-through cloth: normal and distance of the nearest and the farthest layer
 
 float viewZ(float z) { return 2.0 * uNear * uFar / (uFar + uNear - (z * 2.0 - 1.0) * (uFar - uNear)); }
 vec3 toScreen(vec3 p) { vec4 q = uViewProj * vec4(p, 1.0); return vec3(q.xy / q.w * 0.5 + 0.5, q.w); }
@@ -254,6 +255,15 @@ vec3 floorCol(vec3 q) { return uFloorLit; }
 vec3 sceneCol(vec2 uv) { return min(textureLod(uScene, uv, 0.0).rgb, vec3(40.0)); }
 vec3 floorCol(vec3 q) { return onScreen(q) ? sceneCol(q.xy) : uFloorLit; }
 #endif
+
+// Water that rests against see-through cloth takes the smooth shape of the cloth, not that of its own particles.
+bool onVeil(vec3 p, inout vec3 n) {
+  vec3 q = toScreen(p); if (uVeil < 0.5 || !onScreen(q)) return false;
+  ivec2 c = ivec2(q.xy * uRes); vec4 a = texelFetch(uVeilA, c, 0), b = texelFetch(uVeilB, c, 0); float l = length(p - uEye), near = uD * 1.7;
+  if (b.w > 0.0 && abs(b.w - l) < abs(a.w - l)) a = b;
+  if (a.w <= 0.0 || abs(a.w - l) > near || abs(dot(a.xyz, n)) < 0.35) return false;
+  n = dot(a.xyz, n) < 0.0 ? -a.xyz : a.xyz; return true;
+}
 
 vec3 sky(vec3 d, bool mirror) { return mirror ? envSpec(d, 0.0) : min(backdrop(d), vec3(40.0)); }
 // What a ray sees after it has left the water: the rendered picture where it can answer, the set around it otherwise.
@@ -290,8 +300,9 @@ bool sceneNear(vec3 p, vec3 d, float reach, out vec3 c) {
   for (int i = 1; i <= 3; i++) { vec3 q = toScreen(p + d * reach * float(i) / 3.0); if (!onScreen(q)) return false; float dz = q.z - sceneZ(q.xy); if (dz > 0.0 && dz < reach * 2.0) { c = sceneCol(q.xy); return true; } }
   return false;
 }
-// Inside the water until something happens. 0 surface, 1 glass, 2 an object, 3 ran out
-int inside(vec3 o, vec3 d, float jitter, out float t, out vec3 n, out vec3 c, out float froth) {
+// Inside the water until something happens. The first skip metres count as water, dents between the particles included.
+// 0 surface, 1 glass, 2 an object, 3 ran out
+int inside(vec3 o, vec3 d, float jitter, float skip, out float t, out vec3 n, out vec3 c, out float froth) {
   float w0, w1 = 1e9; vec3 m0, m1; n = vec3(0.0); c = vec3(0.0); froth = 0.0;
   if (within(o + d * 1e-3)) tankSpan(o, d, uTankA.xyz, uTankB.xyz, w0, m0, w1, m1);
   float s = uCell * STEP, tp = 0.0; t = s * (0.35 + 0.65 * jitter);
@@ -309,7 +320,7 @@ int inside(vec3 o, vec3 d, float jitter, out float t, out vec3 n, out vec3 c, ou
     if (low) { c = floorCol(q); return 2; }
     if (wall) { n = m1; if (n.y < -0.5) { c = floorCol(q); return 2; } if (n.y > 0.5) n = vec3(0.0); else return 1; w1 = 1e9; }
     vec2 f = phi(p); froth += f.y * s;
-    if (f.x > 0.0) { t = refine(o, d, tp, t, -1e-4, f.x); n = -slope(o + d * t); return 0; }
+    if (f.x > 0.0 && t > skip) { t = refine(o, d, tp, t, -1e-4, f.x); n = slope(o + d * t); return 0; }
     tp = t; t += s;
   }
   return 3;
@@ -378,6 +389,8 @@ void main() {
     if (!wet) { th = min(ts, 1e3); }
     else {
       hit = th; vec3 p = o + d * th; float F = fresnel(sat(-dot(d, n)), 1.0 / uIor); bool pane = abs(th - p1) > 1e-6 && n.y == 0.0 && (abs(n.x) == 1.0 || abs(n.z) == 1.0) && within(p + d * 1e-3);
+      bool veil = !pane && onVeil(p, n);
+      if (veil) { pane = true; if (dot(n, d) > -0.05) n = normalize(n - d * (dot(n, d) + 0.05)); }
       float foam = phi(p - n * uD * 0.3).y;
       if (pane) F = 0.0;                                       // glass against water hardly reflects
       vec3 refl = F > 0.0 ? look(p + n * 0.003, reflect(d, n), true, jit) : vec3(0.0);
@@ -385,18 +398,19 @@ void main() {
       bool need = uMurk > 0.0 || foam > 0.02; vec3 E = need ? irradiance(p, n, 0.35, noise) / PI : uAvgIrr / PI;
       vec3 r = refract(d, n, 1.0 / uIor), q = p; float froth = 0.0; bool done = false;
       for (int k = 0; k < BOUNCES && !done; k++) {
-        float t, fr; vec3 m, c; int what = inside(q, r, jit, t, m, c, fr); froth += fr;
+        float t, fr; vec3 m, c; int what = inside(q, r, jit, k == 0 && veil ? uD * 2.2 : 0.0, t, m, c, fr); froth += fr;
         vec3 A = exp(-(uAbsorb + uMurk) * t); col += X * uScatter * E * (1.0 - exp(-uMurk * t)); X *= A; q += r * t;
         if (what == 2) { col += X * c; done = true; break; }
         if (what == 3) { col += X * uFloorLit; done = true; break; }
         if (what == 0 && sceneNear(q, r, uD * 1.4, c)) { col += X * c; done = true; break; }   // water lying on something: no air in between
+        bool out_ = what == 0 && onVeil(q, m); if (out_ && dot(m, r) < 0.02) m = normalize(m + r * (0.02 - dot(m, r)));
         vec3 x = refract(r, -m, uIor); float F2 = x == vec3(0.0) ? 1.0 : fresnel(sat(dot(r, m)), uIor);
         if (F2 >= 0.999) { r = reflect(r, m); q += r * 1e-3; continue; }
         if (F2 > 0.03) { vec3 b = reflect(r, m); col += X * F2 * mix(uFloorLit, envSpec(b, 0.1), sat(b.y * 2.0 + 0.5)) * 0.8; }
         X *= 1.0 - F2; q += x * 2e-3;
         // out in the air again: another sheet of water may follow
         float t2, sk; vec3 n2; vec3 v = 1.0 / (x + vec3(equal(x, vec3(0.0))) * 1e-7), M = max((uLo - q) * v, (uHi - q) * v); float lim = min(M.x, min(M.y, M.z));
-        if (what == 0 && k + 1 < BOUNCES && lim > 0.0 && toWater(q, x, uCell * 0.8, lim, 28, t2, n2, sk)) {
+        if (what == 0 && !out_ && k + 1 < BOUNCES && lim > 0.0 && toWater(q, x, uCell * 0.8, lim, 28, t2, n2, sk)) {
           vec3 s = toScreen(q + x * t2);
           if (!onScreen(s) || s.z < sceneZ(s.xy) + 0.01) { q += x * t2; float F3 = fresnel(sat(-dot(x, n2)), 1.0 / uIor); col += X * F3 * envSpec(reflect(x, n2), 0.05); X *= 1.0 - F3; r = refract(x, n2, 1.0 / uIor); continue; }
         }

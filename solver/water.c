@@ -41,7 +41,8 @@ static int wetCloth;             // 1: some vertex is wet, 2: water rests on the
 
 enum {
   WP_SPACING = 0, WP_VISC, WP_COHESION, WP_WEIGHT, WP_SEEP, WP_ABSORB, WP_DRY, WP_GRIP, WP_PUSHX, WP_PUSHZ,
-  WP_BUDGET, WP_FLOORLIFE, WP_REACH, WP_PUMP, WP_SOAK, WP_FOAM, WP_WALLGRIP, WP_CLING, WP_COUNT = 32
+  WP_BUDGET, WP_FLOORLIFE, WP_REACH, WP_PUMP, WP_SOAK, WP_FOAM, WP_WALLGRIP, WP_CLING,
+  WP_KEEPX, WP_KEEPZ, WP_KEEPR, WP_COUNT = 32      // KEEP: a round vessel inside the tank that the pump fills and must not drain
 };
 static float WP[WP_COUNT];
 static float TK[8];              // on, x0, y0, z0, x1, rim, z1, wall thickness
@@ -84,16 +85,21 @@ static int waterAdd(float x, float y, float z, float vx, float vy, float vz) {
 
 static int blocked(float x, float y, float z);
 
-EXPORT(waterFill) int waterFill(float x0, float y0, float z0, float x1, float y1, float z1, float vx, float vy, float vz) {
+EXPORT(waterFill) int waterFill(float x0, float y0, float z0, float x1, float y1, float z1, float vx, float vy, float vz, int round) {
   int n0 = nF, nx = (int)((x1 - x0) / fD + 0.5f), ny = (int)((y1 - y0) / fD + 0.5f), nz = (int)((z1 - z0) / fD + 0.5f);
   for (int j = 0; j < ny; j++) for (int k = 0; k < nz; k++) for (int i = 0; i < nx; i++) {
     float x = x0 + (i + 0.5f + (rnd() - 0.5f) * 0.12f) * (x1 - x0) / nx, y = y0 + (j + 0.5f + (rnd() - 0.5f) * 0.12f) * (y1 - y0) / ny, z = z0 + (k + 0.5f + (rnd() - 0.5f) * 0.12f) * (z1 - z0) / nz;
+    if (round) { float a = (2 * x - x0 - x1) / (x1 - x0), b = (2 * z - z0 - z1) / (z1 - z0); if (a * a + b * b > 1) continue; }
     if (!blocked(x, y, z)) waterAdd(x, y, z, vx, vy, vz);
   }
   return nF - n0;
 }
 
 INLINE int inTank(float x, float z) { return TK[0] > 0.5f && x > TK[1] && x < TK[4] && z > TK[3] && z < TK[6]; }
+
+INLINE int inKeep(float x, float z) { float a = x - WP[WP_KEEPX], b = z - WP[WP_KEEPZ], r = WP[WP_KEEPR]; return r > 0 && a * a + b * b < r * r; }
+// How much water the vessel holds.
+EXPORT(waterKept) int waterKept(void) { int n = 0; for (int i = 0; i < nF; i++) n += FV[i].w >= 0 && inKeep(FP[i].x, FP[i].z); return n; }
 
 static void emitWater(float dt, float h) {
   for (int e = 0; e < MAXEMIT; e++) {
@@ -119,7 +125,7 @@ static void emitWater(float dt, float h) {
         else if (WP[WP_PUMP] > 0.5f && nF > 64) {
           // the pump: draw the deepest of a few random particles from the tank
           int best = -1; float by = 1e9f;
-          for (int k = 0; k < 6; k++) { int q = (int)(rnd() * nF) % nF; if (FV[q].w >= 0 && inTank(FP[q].x, FP[q].z) && FP[q].y < by && FP[q].y < TK[5]) { by = FP[q].y; best = q; } }
+          for (int k = 0; k < 6; k++) { int q = (int)(rnd() * nF) % nF; if (FV[q].w >= 0 && inTank(FP[q].x, FP[q].z) && !inKeep(FP[q].x, FP[q].z) && FP[q].y < by && FP[q].y < TK[5]) { by = FP[q].y; best = q; } }
           if (best >= 0) {
             FP[best].x = p.x; FP[best].y = p.y; FP[best].z = p.z; FF[best] = 0; at = best;
             FV[best].x = v.x; FV[best].y = v.y; FV[best].z = v.z; FV[best].w = 0; FCI[best] = -1; FSP[best] = 0;
@@ -495,7 +501,7 @@ static void refreshWaterCloth(float dt) {
   }
   FTS[nFTT] = nFC;
   // wetness and the moving layer
-  float up = 1.0f - 1.0f / (1.0f + WP[WP_ABSORB] * dt), layer = 1000.0f * WP[WP_WEIGHT] * fD * 0.4f, down = dt / f_max(WP[WP_DRY], 0.5f);
+  float up = 1.0f - 1.0f / (1.0f + WP[WP_ABSORB] * dt), layer = 1000.0f * WP[WP_WEIGHT] * fD * (0.4f + PR[PR_TAUT]), down = dt / f_max(WP[WP_DRY], 0.5f);
   int any = 0;
   for (int i = 0; i < nV; i++) {
     int f = WN[0][i], b = WN[1][i], lo_ = f < b ? f : b, hi_ = f < b ? b : f;
@@ -578,6 +584,9 @@ static void solveWaterCloth(float h) {
       if (o > 0 && u > 0 && w > 0) { dir = mul3(n, side); dist = d; }
       else {
         if (dist2 >= rc * rc) continue;
+        // beside a cut there is nothing to hold it back: it leaves through any gap, however narrow
+        int e = w <= 0 ? TE[t * 3] : o <= 0 ? TE[t * 3 + 1] : TE[t * 3 + 2];
+        if (ET1[e] < 0 && !((FL[EA[e]] & F_BORDER) && (FL[EB[e]] & F_BORDER))) continue;
         dist = f_sqrt(dist2);
         if (d < 0.05f * rc || dist < 1e-6f) { if (dist2 - d * d > rc * rc * 0.3f) continue; dir = mul3(n, side); dist = d; }
         else dir = mul3(r, 1.0f / dist);

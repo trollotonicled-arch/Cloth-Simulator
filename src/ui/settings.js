@@ -22,7 +22,7 @@ export const S = {
   reflections: true, showFloor: true, autoRotate: false, view: '0', strainMax: 0.12,
   quality: 'auto', autoScale: true, renderScale: 1, photoSamples: '192',
   speed: 1, paused: false, stats: true,
-  tool: 'knife', grabSize: 0.045, shape: 'circle', punchSize: 0.09, pinSize: 0.03, blowPower: 16, ballSize: 0.09, ballMass: 2, ballSpeed: 7, pourFrom: 'above', pourSize: 0.018, pourSpeed: 1.6,
+  tool: 'knife', cutLayers: 'all', sealSize: 0.025, grabSize: 0.045, shape: 'circle', punchSize: 0.09, pinSize: 0.03, blowPower: 16, ballSize: 0.09, ballMass: 2, ballSpeed: 7, pourFrom: 'above', pourSize: 0.018, pourSpeed: 1.6,
 };
 
 // Values set by the active presets. Controls that differ from these are marked as changed.
@@ -75,6 +75,7 @@ export function applyScene(id) {
   }
   const w = c.wind || {};
   const flow = Object.fromEntries(FLOW.map((k) => [k, k === 'friction' ? fabricById(S.fabric).phys.friction ?? DEFAULTS.friction : DEFAULTS[k]]));
+  put({ cutLayers: c.layers || 'all' });
   put({
     ...flow, substeps: fabricById(S.fabric).phys.substeps ?? DEFAULTS.substeps, gravity: DEFAULTS.gravity, damp: DEFAULTS.damp, floor: true, floorFriction: DEFAULTS.floorFriction, tear: false, tearLimit: fabricById(S.fabric).phys.tearLimit, tearRate: DEFAULTS.tearRate,
     windSpeed: w.speed || 0, windDir: w.dir || 0, windLift: 0, gust: w.gust ?? DEFAULTS.gust, turb: w.turb ?? 0, turbScale: DEFAULTS.turbScale, ...(c.params || {}),
@@ -262,11 +263,13 @@ export const TABS = [
   ] },
 ];
 
+const layers = se('cutLayers', 'Cuts', [['all', 'Every layer'], ['front', 'Front layer']]);
 export const TOOLS = [
   { id: 'grab', key: 'G', name: 'Grab', hint: 'Drag the cloth to pull it. Drag the background to look around.', items: [sl('grabSize', 'Grip size', 0.012, 0.25, { log: true, unit: 'cm', scale: 100, dp: 1 })] },
-  { id: 'knife', key: 'C', name: 'Cut', hint: 'Drag across the cloth to cut it. Right-drag or use two fingers to look around.', items: [] },
-  { id: 'line', key: 'X', name: 'Straight cut', hint: 'Drag a line and let go to cut along it.', items: [] },
-  { id: 'punch', key: 'H', name: 'Punch', hint: 'Click to cut a shape out of the cloth.', items: [se('shape', 'Shape', [['circle', 'Circle'], ['square', 'Square'], ['star', 'Star'], ['heart', 'Heart']]), sl('punchSize', 'Size', 0.025, 0.4, { log: true, unit: 'cm', scale: 200, dp: 0 })] },
+  { id: 'knife', key: 'C', name: 'Cut', hint: 'Drag across the cloth to cut it. Right-drag or use two fingers to look around.', items: [layers] },
+  { id: 'line', key: 'X', name: 'Straight cut', hint: 'Drag a line and let go to cut along it.', items: [layers] },
+  { id: 'punch', key: 'H', name: 'Punch', hint: 'Click to cut a shape out of the cloth.', items: [se('shape', 'Shape', [['circle', 'Circle'], ['square', 'Square'], ['star', 'Star'], ['heart', 'Heart']]), sl('punchSize', 'Size', 0.025, 0.4, { log: true, unit: 'cm', scale: 200, dp: 0 }), layers] },
+  { id: 'seal', key: 'E', name: 'Seal', hint: 'Brush along a cut to close it again. Open cuts are outlined.', items: [sl('sealSize', 'Brush', 0.01, 0.12, { log: true, unit: 'cm', scale: 200, dp: 0 }), bt('Seal every cut', 'sealAll')] },
   { id: 'pin', key: 'P', name: 'Pin', hint: 'Click the cloth to pin it in place, or click a pin to release it.', items: [sl('pinSize', 'Pin size', 0.008, 0.2, { log: true, unit: 'cm', scale: 100, dp: 1 }), bt('Release all pins', 'unpinAll')] },
   { id: 'pour', key: 'W', name: 'Pour water', hint: 'Hold to pour water. It works in every scene.', items: [se('pourFrom', 'From', [['above', 'Above'], ['hose', 'The camera']]), sl('pourSize', 'Width', 0.008, 0.05, { log: true, unit: 'cm', scale: 200, dp: 1 }), sl('pourSpeed', 'Speed', 0.3, 7, { log: true, unit: 'm/s', dp: 1 }), bt('Drain', 'drain')] },
   { id: 'blow', key: 'B', name: 'Blow', hint: 'Hold to blow air at the cloth.', items: [sl('blowPower', 'Strength', 3, 60, { log: true, unit: 'm/s', dp: 0 })] },

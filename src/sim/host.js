@@ -66,10 +66,14 @@ export function createHost(post) {
       if (m.steps || m.force) { sim.x.computeFrame(); frame(performance.now() - t, m.steps); }
       else post({ type: 'idle' });
     },
-    cutBegin: () => { hits = 0; sim.cutBegin(); },
+    cutBegin: (m) => { hits = 0; sim.cutBegin(m.front); },
     cut: (m) => { const n = sim.cutSegment(m.eye, m.a, m.b); hits += n; if (n) post({ type: 'cut', n }); },
     cutEnd: () => { if (hits) sim.sweepCrumbs(); else sim.undoStack.pop(); },      // a stroke that missed leaves nothing to undo
-    cutPath: (m) => { sim.cutBegin(); let n = 0; for (let i = 1; i < m.dirs.length; i++) n += sim.cutSegment(m.eye, m.dirs[i - 1], m.dirs[i]); if (n) sim.sweepCrumbs(); else sim.undoStack.pop(); post({ type: 'cut', n }); },
+    cutPath: (m) => { sim.cutBegin(m.front); let n = 0; for (let i = 1; i < m.dirs.length; i++) n += sim.cutSegment(m.eye, m.dirs[i - 1], m.dirs[i]); if (n) sim.sweepCrumbs(); else sim.undoStack.pop(); post({ type: 'cut', n }); },
+    sealBegin: () => { hits = 0; sim.pushUndo(); },
+    seal: (m) => { for (const d of m.dirs) hits += sim.seal(m.eye, d, m.r); },
+    sealEnd: () => { if (!hits) sim.undoStack.pop(); post({ type: 'sealed', n: hits }); },
+    sealAll: () => { sim.pushUndo(); const n = sim.sealAll(); if (!n) sim.undoStack.pop(); post({ type: 'sealed', n, all: true }); },
     undo: () => sim.undo(), drain: () => { sim.x.waterClear(); wasWet = true; },
     grab: (m) => sim.grabBegin(m.p, m.r), drag: (m) => sim.grabMove(m.p), drop: () => sim.grabEnd(),
     pin: (m) => { sim.pin(m.p, m.r, m.mode); pinsDirty = true; }, unpinAll: () => { sim.unpinAll(); pinsDirty = true; },

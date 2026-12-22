@@ -54,6 +54,7 @@ export class Renderer {
     this.pCloth = this.prog('cloth', S.CLOTH_VS, S.CLOTH_FS, D);
     this.pRim = this.prog('rim', S.RIM_VS, S.CLOTH_FS, D);
     this.pFray = this.prog('fray', S.FRAY_VS, S.CLOTH_FS, { ...D, FRAY: 1 });
+    this.pVeil = this.prog('cloth surface', S.CLOTH_VS, S.VEIL_FS, D);
     this.pSolid = this.prog('solid', S.SOLID_VS, S.SOLID_FS, D);
     this.pFloor = this.prog('floor', S.FLOOR_VS, S.FLOOR_FS, D);
     this.pSky = this.prog('sky', S.SKY_VS, S.SKY_FS);
@@ -368,24 +369,28 @@ export class Renderer {
     }
   }
 
-  drawCloth(vp, eye, common, mirror) {
+  // layer: see uLayer. Water is drawn between the cloth behind it and the see-through cloth in front.
+  drawCloth(vp, eye, common, mirror, layer = 0) {
     if (!this.nt) return;
     const gl = this.gl, f = this.fabric, m = this.meta, sheer = this.sheer && !mirror;
     const u = {
-      ...common, uViewProj: vp, uEye: eye, uClip: mirror ? 0.0 : -100, ...this.fabricUniforms(f), uHand: this.hand, uBlend: sheer ? 1 : 0,
+      ...common, uViewProj: vp, uEye: eye, uClip: mirror ? 0.0 : -100, ...this.fabricUniforms(f), uHand: this.hand, uBlend: sheer ? 1 : 0, uLayer: layer, uFrontPad: layer ? this.water.d * 2 : 0,
       uPrintScale: f.printWhole ? [1 / m.w, 1 / m.h] : [1 / f.printSize, 1 / f.printSize],
     };
-    this.bindAll(mirror);
+    this.bindAll(mirror); if (layer) this.water.bindFront(14, 15);
     gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
     gl.useProgram(this.pCloth.p); setUniforms(gl, this.pCloth, u);
     if (sheer) {
       this.sortTriangles(eye);
-      gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.CULL_FACE); setUniforms(gl, this.pCloth, { uSide: 1, uThick: 0 });
       // Layers never reject each other: a triangle sorted slightly out of turn must not punch a hole. Depth follows afterwards.
       const all = () => gl.drawElementsInstanced(gl.TRIANGLES, this.patchCount, gl.UNSIGNED_SHORT, 0, this.nt);
-      gl.bindVertexArray(this.vCloth); gl.depthMask(false); all(); gl.depthMask(true);
-      gl.disable(gl.BLEND); gl.colorMask(false, false, false, false); all(); gl.colorMask(true, true, true, true);
+      gl.bindVertexArray(this.vCloth); gl.depthMask(false); all();
+      if (f.film && this.nb) { gl.useProgram(this.pRim.p); setUniforms(gl, this.pRim, u); gl.bindVertexArray(this.vRim); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, this.rimCount, this.nb); gl.useProgram(this.pCloth.p); gl.bindVertexArray(this.vCloth); }
+      gl.depthMask(true); gl.disable(gl.BLEND);
+      if (layer === 2 || f.film) return;      // clear film leaves no depth: rays in the water go on to whatever is behind it
+      gl.colorMask(false, false, false, false); all(); gl.colorMask(true, true, true, true);
     } else {
       gl.enable(gl.CULL_FACE); gl.bindVertexArray(this.vCloth);
       for (const side of [1, -1]) {
@@ -405,6 +410,18 @@ export class Renderer {
     }
   }
 
+  // Notes the nearest and the farthest layer of the cloth for the water behind and between them.
+  drawVeil(vp, eye, targets, W, H) {
+    const gl = this.gl; this.bindAll(false);
+    this.pVeil.finish(); gl.useProgram(this.pVeil.p); setUniforms(gl, this.pVeil, { uPos: 0, uNrm: 1, uTan: 2, uUvs: 3, uViewProj: vp, uEye: eye, uSide: 1, uThick: 0, uSmooth: 0.85, uHand: this.hand });
+    gl.bindVertexArray(this.vCloth); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0);
+    targets.forEach((f, far) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.clearDepth(far ? 0 : 1); gl.depthFunc(far ? gl.GEQUAL : gl.LEQUAL); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.patchCount, gl.UNSIGNED_SHORT, 0, this.nt);
+    });
+    gl.clearDepth(1); gl.depthFunc(gl.LEQUAL);
+  }
+
   fabricUniforms(f) {
     return {
       uPos: 0, uNrm: 1, uTan: 2, uUvs: 3, uWeaveA: 4, uWeaveB: 5, uPrint: 6,
@@ -412,7 +429,7 @@ export class Renderer {
       uTint: f.sheetTints, uWeft: hexToLinear(f.weftColor || '#ffffff'), uWeftMix: f.weftMix || 0,
       uRough: f.roughness, uAniso: f.anisotropy, uSpec: f.specular, uSpecTint: f.specTint, uMetal: f.metal, uCoat: f.coat,
       uSheen: hexToLinear(f.sheenColor).map((c) => c * f.sheen), uSheenRough: f.sheenRoughness,
-      ...this.water.stain(), uTrans: f.translucency, uOpacity: f.opacity, uGaps: f.gaps, uFuzz: f.fuzz, uSlub: f.slub, uCrumple: f.crumple, uHem: f.hem,
+      ...this.water.stain(), uTrans: f.translucency, uOpacity: f.opacity, uGaps: f.gaps, uFuzz: f.fuzz, uSlub: f.slub, uCrumple: f.crumple, uHem: f.hem, uFilm: f.film || 0, uFront: 14, uBeads: 15,
     };
   }
 
@@ -492,6 +509,8 @@ export class Renderer {
       bind(gl, 11, gl.TEXTURE_2D, this.tMir); gl.generateMipmap(gl.TEXTURE_2D);
     }
 
+    const veiled = wet && this.sheer && this.nt > 0 && this.water.spans(W, H, { eye, vp, view, near, far }, o, false);
+    if (veiled) this.drawVeil(vp, eye, this.water.veilTargets(W, H), W, H);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fMs); gl.viewport(0, 0, W, H); gl.depthMask(true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     this.drawSolids(vp, eye, common, false, proj);
     if (!this.sheer) this.drawCloth(vp, eye, common, false);
@@ -504,14 +523,19 @@ export class Renderer {
     gl.useProgram(this.pSky.p);
     gl.depthFunc(gl.LEQUAL);
     setUniforms(gl, this.pSky, { ...this.envU, ...this.back, uInvViewProj: invert(vp) }); gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (this.sheer) this.drawCloth(vp, eye, common, false);
+    if (this.sheer) this.drawCloth(vp, eye, common, false, veiled ? 1 : 0);
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fMs); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.fRes);
     gl.blitFramebuffer(0, 0, W, H, 0, 0, W, H, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     if (wet || (!photo && cam.aperture > 0)) gl.blitFramebuffer(0, 0, W, H, 0, 0, W, H, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
-    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
+    if (!veiled) gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
 
-    if (wet) this.water.draw(this.fRes, W, H, { eye, vp, view, near, far }, common, o, invert(vp));
+    if (wet) this.water.draw(this.fRes, W, H, { eye, vp, view, near, far, veiled }, common, o, invert(vp));
+    if (veiled) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fMs); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      this.drawCloth(vp, eye, common, false, 2);
+      this.water.over(this.fMs, this.fRes, W, H);
+    }
 
     let tex = this.tCol;
     if (photo) { this.samples++; tex = this.post.accumulate(tex, this.samples); }

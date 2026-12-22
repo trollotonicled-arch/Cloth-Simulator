@@ -1,5 +1,5 @@
 // End-to-end checks of the real page with real pointer input. Needs Playwright with Chromium.
-// node test/ui.e2e.mjs [desktop|water|presets|photo|phone|single] [--shots dir]
+// node test/ui.e2e.mjs [desktop|water|seal|tank|presets|photo|phone|single] [--shots dir]
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -44,7 +44,7 @@ const suites = {
     await p.keyboard.press('x'); await drag(p, [[180, 420], [480, 430]]); await until(async () => (await points(p)) > n0 + 60, 'straight cut');
     await p.keyboard.press('t'); await p.mouse.click(330, 200); await p.waitForTimeout(900); await shot(p, 'punch');
     // a stroke that misses the cloth leaves nothing to undo
-    const undo = p.locator('#transport [aria-label="Undo cut"]'); await undo.click(); await undo.click(); await until(() => undo.isDisabled(), 'undo is used up');
+    const undo = p.locator('#transport [aria-label="Undo"]'); await undo.click(); await undo.click(); await until(() => undo.isDisabled(), 'undo is used up');
     await p.keyboard.press('c'); await drag(p, [[20, 600], [60, 610]]); await p.waitForTimeout(1200); assert.ok(await undo.isDisabled(), 'a missed cut is not undoable');
     // pause holds the cloth still, but cuts still apply
     await p.keyboard.press(' '); await p.waitForTimeout(500); const n1 = await points(p); await drag(p, [[200, 250], [450, 260]]); await until(async () => (await points(p)) > n1, 'cutting while paused'); await p.keyboard.press(' ');
@@ -66,6 +66,27 @@ const suites = {
     await p.click('#tab-water'); await p.click('.chip:has-text("Red wine")'); await until(async () => (await p.textContent('#subtitle')).includes('red wine'), 'liquid changes'); assert.equal(await p.locator('#page-water').getByLabel('Colour', { exact: true }).inputValue(), '#6a0c18');
     const v = p.locator('#page-water').getByLabel('Thickness value'); await v.fill('80'); await v.press('Enter'); assert.equal(await v.inputValue(), '80.0'); await p.waitForTimeout(1500); await shot(p, 'wine');
     await p.waitForTimeout(500); await p.reload(); await p.waitForSelector('#loading.done', { state: 'attached', timeout: 45000 }); assert.ok((await p.textContent('#subtitle')).includes('red wine'), 'the liquid survives a reload'); clean(p);
+  },
+  async seal() {
+    const p = await open(), undo = p.locator('#transport [aria-label="Undo"]'), hint = (t) => until(async () => (await p.textContent('#hint')).includes(t), `the hint says "${t}"`);
+    await scene(p, 'Cutting frame'); const n0 = await points(p), path = [[200, 300], [330, 285], [460, 310]];
+    await p.keyboard.press('c'); assert.equal(await p.locator('#toolopts select:visible').inputValue(), 'Every layer'); await drag(p, path); await until(async () => (await points(p)) > n0, 'the cut adds points'); await p.waitForTimeout(700); const n1 = await points(p);
+    // brush over the cut: it closes, and undo opens it again
+    await p.keyboard.press('e'); await p.mouse.move(330, 340); await p.waitForTimeout(500); await shot(p, 'seal-open'); await drag(p, path); await until(async () => (await points(p)) < n1 - 10, 'the brush closes the cut'); await p.waitForTimeout(500); await shot(p, 'seal-closed');
+    await undo.click(); await until(async () => (await points(p)) === n1, 'undo opens the cut again');
+    // a loose piece comes back with the button; then nothing is left to do
+    await p.keyboard.press('h'); await p.mouse.click(330, 420); await until(async () => (await pieces(p)) === 2, 'a piece is punched out'); await p.waitForTimeout(500);
+    const all = p.locator('#toolopts').getByRole('button', { name: 'Seal every cut' }); await p.keyboard.press('e'); await all.click(); await until(async () => (await pieces(p)) === 1, 'the piece is back', 40000); await p.waitForTimeout(1500);
+    await all.click(); await hint('no open cut'); await drag(p, [[20, 600], [60, 610]]); await hint('under the brush');
+    // the tools leave the numbers in the corner readable
+    const [a, b] = [await p.locator('#stats').boundingBox(), await p.locator('#tools').boundingBox()]; assert.ok(a.y + a.height <= b.y, `the toolbar starts at ${b.y}, the stats end at ${a.y + a.height}`); clean(p);
+  },
+  async tank() {
+    const p = await open();
+    // the tank: cut the near wall only, seal it against the pressure
+    await scene(p, 'Water tank'); assert.equal(await p.evaluate(() => document.querySelector('#stage').dataset.tool), 'knife'); assert.equal(await p.locator('#toolopts select:visible').inputValue(), 'Front layer');
+    const t0 = await points(p); await drag(p, [[300, 330], [390, 350]]); await until(async () => (await points(p)) > t0, 'the tank is cut'); await p.waitForTimeout(2500); const t1 = await points(p); await p.keyboard.press('e'); await p.waitForTimeout(300); await shot(p, 'tank-open');
+    await p.locator('#toolopts').getByRole('button', { name: 'Seal every cut' }).click(); await until(async () => (await points(p)) < t1, 'the tank is sealed', 40000); await shot(p, 'tank-sealed'); clean(p);
   },
   async presets() {
     const p = await open();
@@ -92,7 +113,7 @@ const suites = {
     const p = await open({ ...devices['iPhone 13'] }); await p.waitForTimeout(1500); await shot(p, 'phone');
     const bad = await p.evaluate(() => [...document.querySelectorAll('#transport button, #tools button')].filter((b) => b.offsetParent && (b.getBoundingClientRect().right > innerWidth + 1 || b.getBoundingClientRect().left < 0)).map((b) => b.ariaLabel)); assert.deepEqual(bad, [], 'controls off screen');
     const n0 = await points(p), cdp = await p.context().newCDPSession(p), t = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
-    void n0; await t('touchStart', 120, 330); for (let i = 1; i <= 16; i++) await t('touchMove', 120 + i * 11, 330 + i); await t('touchEnd'); await until(async () => !(await p.locator('#transport [aria-label="Undo cut"]').isDisabled()), 'touch cut'); await p.waitForTimeout(800); await shot(p, 'phone-cut');
+    void n0; await t('touchStart', 120, 330); for (let i = 1; i <= 16; i++) await t('touchMove', 120 + i * 11, 330 + i); await t('touchEnd'); await until(async () => !(await p.locator('#transport [aria-label="Undo"]').isDisabled()), 'touch cut'); await p.waitForTimeout(800); await shot(p, 'phone-cut');
     await p.click('#transport [aria-label="Settings"]'); await p.click('#tab-fabric'); await p.waitForTimeout(500); await shot(p, 'phone-panel'); clean(p);
   },
   async single() {      // the one-file build, opened straight from disk

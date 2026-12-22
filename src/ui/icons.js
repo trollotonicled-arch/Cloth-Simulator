@@ -4,6 +4,7 @@ export const ICONS = {
   knife: svg('<circle cx="6" cy="6.5" r="2.7"/><circle cx="6" cy="17.5" r="2.7"/><path d="M8.3 8 20 17.5M8.3 16 20 6.5"/>'),
   line: svg('<path d="M4 20 20 4" stroke-dasharray="3 3.2"/><circle cx="4" cy="20" r="1.3"/><circle cx="20" cy="4" r="1.3"/>'),
   punch: svg('<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z"/><circle cx="12" cy="12" r="3.8" stroke-dasharray="2.6 2.2"/>'),
+  seal: svg('<rect x="2.6" y="8" width="18.8" height="8" rx="4" transform="rotate(-45 12 12)"/><path d="m9.2 9.2 5.6 5.6M12 10.4v.1M13.6 12v.1M10.4 12v.1M12 13.6v.1"/>'),
   pin: svg('<circle cx="12" cy="7" r="3.5"/><path d="M12 10.5V21"/>'),
   blow: svg('<path d="M3 9h10.5a2.5 2.5 0 1 0-2.4-3.2M3 13h15.5a2.5 2.5 0 1 1-2.4 3.2M3 17h7.5a2 2 0 1 1-1.9 2.6"/>'),
   pour: svg('<path d="M12 3.5c3.4 4.2 5.6 7.2 5.6 10.4a5.6 5.6 0 0 1-11.2 0C6.4 10.7 8.6 7.7 12 3.5z"/><path d="M9.4 14.2a2.7 2.7 0 0 0 2.4 2.6"/>'),

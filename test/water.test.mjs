@@ -61,3 +61,15 @@ test('the same scene gives the same water twice', async () => {
   const hash = async () => { const s = await start('gate'); run(s, 40); let h = 0; for (const v of s.FP.subarray(0, s.x.getNF() * 4)) h = (h * 31 + Math.round(v * 1e6)) | 0; return h; };
   assert.equal(await hash(), await hash());
 });
+
+test('the tank holds its water, empties through a cut, and fills up again once sealed', async () => {
+  const s = await start('tank'), n = s.x.waterKept(); run(s, 60);
+  assert.ok(s.x.waterKept() > n * 0.985, `${s.x.waterKept()} of ${n} drops kept by the whole tank`);
+  let r = 0; for (let i = 0; i < s.nv; i++) r = Math.max(r, Math.hypot(s.P[i * 4], s.P[i * 4 + 2])); assert.ok(r < 0.19 + 0.016, `the film bulges by ${((r - 0.19) * 1000).toFixed(0)} mm`);
+  const eye = [0.97, 0.88, 2], dir = (a, y) => { const d = [Math.cos(a) * 0.19 - eye[0], y - eye[1], Math.sin(a) * 0.19 - eye[2]], l = Math.hypot(...d); return d.map((v) => v / l); }, path = Array.from({ length: 21 }, (_, i) => dir(0.8 + i * 0.035, 0.27));
+  s.setParams({ flow: 0 }); s.cutBegin(true); for (let i = 1; i < path.length; i++) s.cutSegment(eye, path[i - 1], path[i]); s.sweepCrumbs(); assert.ok(s.x.openRims() > 0); const full = s.x.waterKept(); run(s, 110);
+  const low = s.x.waterKept(); assert.ok(low < full * 0.97, `${low} of ${full} drops left, water should pour out of the cut`);
+  s.setParams({ flow: 1 }); let k = 0; for (const d of path) k += s.seal(eye, d, 0.03); assert.ok(k > 0); run(s, 60);
+  assert.equal(s.x.openRims(), 0, 'the cut closes against the pressure'); const shut = s.x.waterKept(); run(s, 150);
+  assert.ok(s.x.waterKept() > shut + n * 0.01, `from ${shut} to ${s.x.waterKept()} drops, the pump should fill the tank`); assert.equal(s.stats().pieces, 1);
+});

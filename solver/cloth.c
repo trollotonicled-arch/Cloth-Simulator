@@ -114,7 +114,7 @@ static int nBE;
 
 // components
 static int32_t UF[MAXV + 16];
-static int nComp;
+static int nComp, topoN;             // topoN counts topology changes
 
 // long range attachments
 static int32_t LA[MAXV + 16];
@@ -153,7 +153,7 @@ enum {
   PR_CD, PR_CF, PR_FRICTION, PR_SELF, PR_SELFTHICK, PR_SELFFRIC, PR_THICK, PR_TEAR,
   PR_TEARLIM, PR_PLASTIC, PR_YIELD, PR_LRA, PR_FLOOR, PR_FLOORFRIC, PR_COMPRESS,
   PR_VMAX, PR_SPACING, PR_BLOWON, PR_BLOWX, PR_BLOWY, PR_BLOWZ, PR_BLOWDX, PR_BLOWDY,
-  PR_BLOWDZ, PR_BLOWSPEED, PR_STRETCHDAMP, PR_COUNT = 48
+  PR_BLOWDZ, PR_BLOWSPEED, PR_STRETCHDAMP, PR_TAUT, PR_COUNT = 48
 };
 static float PR[PR_COUNT];
 
@@ -467,9 +467,42 @@ static void heapDown(int i) {
   hset(i, v);
 }
 
+// Spreads the distances of the vertices on the heap over the mesh.
+static void geodesics(int straight) {
+  while (heapN > 0) {
+    int v = HEAPV[0]; heapN--;
+    if (heapN > 0) { hset(0, HEAPV[heapN]); heapDown(0); }
+    HEAPI[v] = -2;
+    for (int k = AS[v]; k < AS[v + 1]; k++) {
+      int w = AV[k];
+      if (HEAPI[w] == -2) continue;
+      float du = RS[v].x - RS[w].x, dv = RS[v].y - RS[w].y;
+      float nd = LD[v] + f_sqrt(du * du + dv * dv);
+      if (straight) {
+        // Film does not shear like a weave, so the straight distance holds. Paths along mesh edges are up to
+        // 8% longer than that; anything beyond has gone around a cut.
+        int a = LA[v]; float ax = RS[a].x - RS[w].x, ay = RS[a].y - RS[w].y, l = f_sqrt(ax * ax + ay * ay);
+        if (nd <= l * 1.09f && RS[a].z == RS[w].z) nd = l;
+      }
+      if (nd < LD[w]) {
+        LD[w] = nd; LA[w] = LA[v];
+        if (HEAPI[w] < 0) { hset(heapN, w); heapN++; heapUp(heapN - 1); }
+        else heapUp(HEAPI[w]);
+      }
+    }
+  }
+}
+
+// Film pulled tight by water draws back from a cut. These edges lie beside one; `gape` shortens them while it is wet.
+static int32_t RE[MAXSE];
+static float REL[MAXSE], REF[MAXSE];
+static int nRE;
+
 // Geodesic distance from every vertex to its nearest pin, through the remaining material.
 static void computeLRA(void) {
   hasLRA = 0; heapN = 0;
+  for (int i = 0; i < nRE; i++) if (RE[i] < nSE && SA[RE[i]] < MAXV) { int a = SA[RE[i]], b = SB[RE[i]]; float du = RS[a].x - RS[b].x, dv = RS[a].y - RS[b].y; SR[RE[i]] = f_sqrt(du * du + dv * dv); }
+  nRE = 0;
   for (int i = 0; i < nV; i++) { LA[i] = -1; LD[i] = 1e9f; HEAPI[i] = -1; }
   if (PR[PR_LRA] < 0.5f) return;
   for (int i = 0; i < nV; i++) if (FL[i] & F_PIN) {
@@ -482,22 +515,24 @@ static void computeLRA(void) {
   for (int e = 0; e < nE; e++) { AV[AS[EA[e]]++] = EB[e]; AV[AS[EB[e]]++] = EA[e]; }
   for (int i = nV; i > 0; i--) AS[i] = AS[i - 1];
   AS[0] = 0;
-  while (heapN > 0) {
-    int v = HEAPV[0]; heapN--;
-    if (heapN > 0) { hset(0, HEAPV[heapN]); heapDown(0); }
-    HEAPI[v] = -2;
-    for (int k = AS[v]; k < AS[v + 1]; k++) {
-      int w = AV[k];
-      if (HEAPI[w] == -2) continue;
-      float du = RS[v].x - RS[w].x, dv = RS[v].y - RS[w].y;
-      float nd = LD[v] + f_sqrt(du * du + dv * dv);
-      if (nd < LD[w]) {
-        LD[w] = nd; LA[w] = LA[v];
-        if (HEAPI[w] < 0) { hset(heapN, w); heapN++; heapUp(heapN - 1); }
-        else heapUp(HEAPI[w]);
-      }
+  geodesics(PR[PR_TAUT] > 0);
+  if (PR[PR_TAUT] <= 0) return;
+  // Film beside an open cut has lost its tension: give it room to gape. SNT keeps the distances to the pins.
+  const float reach = 0.07f; int cuts = 0;
+  for (int i = 0; i < nV; i++) SNT[i] = LD[i];
+  for (int i = 0; i < nV; i++) { LD[i] = reach; HEAPI[i] = -1; SNE[i] = LA[i]; }
+  for (int k = 0; k < nBE; k++) if (BE[k * 4 + 3]) for (int j = 0; j < 2; j++) {
+    int i = BE[k * 4 + j]; if (HEAPI[i] >= 0) continue;
+    LD[i] = 0; hset(heapN, i); heapN++; heapUp(heapN - 1); cuts = 1;
+  }
+  if (cuts) {
+    geodesics(0);
+    for (int i = 0; i < nSE; i++) {
+      if (SA[i] >= MAXV) continue;
+      float d = f_min(LD[SA[i]], LD[SB[i]]); if (d < reach) { RE[nRE] = i; REL[nRE] = SR[i]; REF[nRE++] = 1 - d / reach; }
     }
   }
+  for (int i = 0; i < nV; i++) { LA[i] = SNE[i]; LD[i] = SNT[i] + 0.6f * (reach - f_min(LD[i], reach)); }
 }
 
 static void saveRest(void) {
@@ -546,7 +581,7 @@ static void rebuildConstraints(void) {
   buildComponents();
   buildBoundary();
   computeLRA();
-  nPair = 0;
+  nPair = 0; topoN++;
 }
 
 EXPORT(rebuild) void rebuild(void) {
@@ -1324,7 +1359,39 @@ static void markEdge(int q, int u, int v) {
   if (ET1[q] >= 0 && nMark < 65535) { MKA[nMark] = u; MKB[nMark] = v; nMark++; }
 }
 
-EXPORT(cutBegin) void cutBegin(void) { nTip = nTipB = 0; }
+static int cutFront;
+EXPORT(cutBegin) void cutBegin(int front) { nTip = nTipB = 0; cutFront = front; }
+
+// Cutting the front layer only: finds the crossings that lie behind other cloth as seen from the eye.
+// Whatever hides a point of the blade is crossed by the blade itself, so all of it happens in one plane.
+static float CX[MAXE], CY[MAXE];
+static uint8_t HID[MAXE];
+static void hideBehind(vec3 e, vec3 a, vec3 up, float ymax) {
+  int nS = 0; const int cap = MAXV / 4; float tol = PR[PR_SPACING] * 2.5f, x0 = 1e9f;
+  for (int i = 0; i < nE; i++) {
+    HID[i] = 0; CX[i] = -1;
+    int u = EA[i], v = EB[i]; if ((SD[u] > 0) == (SD[v] > 0)) continue;
+    float t = SD[u] / (SD[u] - SD[v]);
+    vec3 r = v3(P[u].x + (P[v].x - P[u].x) * t - e.x, P[u].y + (P[v].y - P[u].y) * t - e.y, P[u].z + (P[v].z - P[u].z) * t - e.z);
+    CX[i] = d3(r, a); CY[i] = d3(r, up);
+  }
+  for (int t = 0; t < nT && nS < cap; t++) {       // SM: one segment per crossed triangle
+    int k0 = -1, k1 = -1;
+    for (int k = 0; k < 3; k++) if (CX[TE[t * 3 + k]] > 0) { if (k0 < 0) k0 = TE[t * 3 + k]; else k1 = TE[t * 3 + k]; }
+    if (k1 < 0) continue;
+    if ((CY[k0] < 0 && CY[k1] < 0) || (CY[k0] > ymax * CX[k0] && CY[k1] > ymax * CX[k1])) continue;
+    SM[nS].x = CX[k0]; SM[nS].y = CY[k0]; SM[nS].z = CX[k1] - CX[k0]; SM[nS++].w = CY[k1] - CY[k0]; x0 = f_min(x0, f_min(CX[k0], CX[k1]));
+  }
+  for (int i = 0; i < nE; i++) {
+    if (CX[i] <= x0 + tol) continue;
+    float s = CY[i] / CX[i]; if (s < -0.02f || s > ymax + 0.02f) continue;
+    for (int q = 0; q < nS && !HID[i]; q++) {
+      float den = SM[q].w - s * SM[q].z; if (f_abs(den) < 1e-9f) continue;
+      float k = (s * SM[q].x - SM[q].y) / den; if (k < 0 || k > 1) continue;
+      if (SM[q].x + k * SM[q].z < CX[i] - tol) HID[i] = 1;
+    }
+  }
+}
 
 // Cut everything the blade sweeps between rays eye->a and eye->b.
 EXPORT(cutSegment) int cutSegment(float ex, float ey, float ez, float ax, float ay, float az, float bx, float by, float bz) {
@@ -1354,6 +1421,8 @@ EXPORT(cutSegment) int cutSegment(float ex, float ey, float ez, float ax, float 
 // angular distance left to the end ray
 #define ALONG(i) ({ vec3 _r = v3(P[i].x - e.x, P[i].y - e.y, P[i].z - e.z); d3(_r, lb) / (len3(_r) + 1e-9f); })
 
+  if (cutFront) { float c = d3(a, b) / (len3(a) * len3(b)); hideBehind(e, mul3(a, 1.0f / len3(a)), mul3(la, 1.0f / len3(la)), f_sqrt(f_max(1 - c * c, 0)) / f_max(c, 0.05f)); }
+
   // 1. crossings close to an existing vertex snap to it, which avoids slivers
   int crossings = 0;
   for (int i = 0; i < nE; i++) {
@@ -1361,7 +1430,7 @@ EXPORT(cutSegment) int cutSegment(float ex, float ey, float ez, float ax, float 
     if ((SD[u] > 0) == (SD[v] > 0)) continue;
     float t = SD[u] / (SD[u] - SD[v]);
     float px = P[u].x + (P[v].x - P[u].x) * t, py = P[u].y + (P[v].y - P[u].y) * t, pz = P[u].z + (P[v].z - P[u].z) * t;
-    if (!INWEDGE(px, py, pz)) continue;
+    if (!INWEDGE(px, py, pz) || (cutFront && HID[i])) continue;
     crossings++;
     int s = t < SNAP ? u : t > 1 - SNAP ? v : -1;
     if (s < 0) continue;
@@ -1412,7 +1481,7 @@ EXPORT(cutSegment) int cutSegment(float ex, float ey, float ez, float ax, float 
     if (SD[u] * SD[v] >= 0) continue;
     float t = SD[u] / (SD[u] - SD[v]);
     float px = P[u].x + (P[v].x - P[u].x) * t, py = P[u].y + (P[v].y - P[u].y) * t, pz = P[u].z + (P[v].z - P[u].z) * t;
-    if (!INWEDGE(px, py, pz)) continue;
+    if (!INWEDGE(px, py, pz) || (cutFront && HID[i])) continue;
     int m = lerpVertex(u, v, t, ET1[i] < 0);
     if (m < 0) continue;
     ESPL[i] = m; ONP[m] = 1; SD[m] = 0;
@@ -1586,6 +1655,258 @@ static int tearPass(void) {
   return torn;
 }
 
+// ---------------------------------------------------------------- sealing --
+// Both rims of a cut still know where they sat in the uncut cloth, so the partner of every rim
+// vertex is the one with the same material coordinates. Sealing draws partners together like a
+// zip and then makes them one vertex again. A piece that fell off comes back the same way.
+
+#define MAXZIP 16384
+static int32_t ZA[MAXZIP], ZB[MAXZIP];
+static float ZG[MAXZIP], ZW[MAXZIP], ZT[MAXZIP];   // gap still allowed, share of the move a makes, age
+static int nZip, zipWait;
+static int32_t TW[MAXV + 16];    // next vertex at the same material point, a ring; -1 without partner
+static int32_t MAP[MAXV + 16], RIM[MAXV + 16], RKEY[MAXV + 16];
+static int nRim, twinTopo = -1;
+
+EXPORT(ptrZA) void *ptrZA(void) { return ZA; }
+EXPORT(ptrZB) void *ptrZB(void) { return ZB; }
+EXPORT(getNZip) int getNZip(void) { return nZip; }
+EXPORT(setNZip) void setNZip(int n) { nZip = n; }
+
+INLINE int samePoint(int a, int b) { return RS[a].x == RS[b].x && RS[a].y == RS[b].y && RS[a].z == RS[b].z; }
+INLINE uint32_t restKey(int i) {
+  union { float f; uint32_t u; } a, b; a.f = RS[i].x; b.f = RS[i].y;
+  uint32_t h = a.u * 0x9E3779B1u ^ b.u * 0x85EBCA77u; h ^= h >> 15;
+  return h & (HASHN - 1);
+}
+
+// Lists the vertices on open edges and links those that share a material point.
+static void linkTwins(void) {
+  for (int i = 0; i < nV; i++) TW[i] = -1;
+  for (int i = 0; i < nV; i++) TOUCH[i] = 0;
+  nRim = 0;
+  for (int e = 0; e < nE; e++) if (ET1[e] < 0) for (int k = 0; k < 2; k++) {
+    int v = k ? EB[e] : EA[e];
+    if (!TOUCH[v]) { TOUCH[v] = 1; RIM[nRim++] = v; }
+  }
+  for (int i = 0; i < nRim; i++) HS[restKey(RIM[i])] = -1;
+  for (int i = 0; i < nRim; i++) {
+    int v = RIM[i]; uint32_t k = restKey(v);
+    RKEY[v] = HS[k]; HS[k] = v;
+    for (int q = RKEY[v]; q >= 0; q = RKEY[q]) if (samePoint(q, v)) { TW[v] = TW[q] < 0 ? q : TW[q]; TW[q] = v; break; }
+  }
+  twinTopo = topoN;
+  nPair = 0;                       // the search grid of the self collision was borrowed
+}
+INLINE int firstTwin(int v) { if (TW[v] < 0) return 1; for (int q = TW[v]; q != v; q = TW[q]) if (q < v) return 0; return 1; }
+
+// Moves every copy of material point b onto a, unless that would fold a triangle.
+static int snapRest(int a, int b) {
+  float x = RS[a].x, y = RS[a].y, ox = RS[b].x, oy = RS[b].y; int q = b, ok = 1;
+  do {
+    if (FL[q] & F_BORDER) return 0;
+    for (int k = VS[q]; ok && k < VS[q + 1]; k++) {
+      int *c = TR + VT[k] * 3;
+      for (int j = 0; j < 3; j++) if (samePoint(c[j], a)) return 0;
+      float A0 = triAreaUV(c[0], c[1], c[2]);
+      RS[q].x = x; RS[q].y = y; float A1 = triAreaUV(c[0], c[1], c[2]); RS[q].x = ox; RS[q].y = oy;
+      if (A1 / A0 < 0.3f) ok = 0;
+    }
+    q = TW[q];
+  } while (q >= 0 && q != b);
+  if (!ok) return 0;
+  q = b; do { int n = TW[q]; RS[q].x = x; RS[q].y = y; q = n; } while (q >= 0 && q != b);
+  return 1;
+}
+
+// A later cut may have divided one rim of an older one and not the other, or both at slightly
+// different points. Gives both rims the same vertices.
+static int rimTopo = -1;      // the mesh whose rims match already
+static void matchRims(void) {
+  if (rimTopo == topoN) return;
+  linkTwins();
+  float sp = PR[PR_SPACING], near = sp * 0.22f, eps = sp * 0.02f; int moved = 0;
+  for (int i = 0; i < nRim; i++) {
+    int a = RIM[i]; if (TW[a] >= 0) continue;                  // points that have their partner stay where they are
+    for (int j = i + 1; j < nRim; j++) {
+      int b = RIM[j]; if (TW[b] >= 0) continue;
+      float dx = RS[a].x - RS[b].x, dy = RS[a].y - RS[b].y;
+      if (f_abs(dx) > near || f_abs(dy) > near || RS[a].z != RS[b].z || (dx == 0 && dy == 0) || dx * dx + dy * dy > near * near) continue;
+      moved |= snapRest(a, b);
+    }
+  }
+  if (moved) linkTwins();
+  int split = 0;
+  for (int pass = 0; pass < 12 && nT < MAXT - 4096 && nV < MAXV - 4096; pass++) {
+    int nE0 = nE, some = 0;
+    for (int e = 0; e < nE0; e++) {
+      if (ET1[e] >= 0 || ((FL[EA[e]] & F_BORDER) && (FL[EB[e]] & F_BORDER))) continue;
+      int a = EA[e], b = EB[e], best = -1; float ax = RS[a].x, ay = RS[a].y, ex = RS[b].x - ax, ey = RS[b].y - ay, l2 = ex * ex + ey * ey, bt = 0;
+      if (l2 < 1e-14f) continue;
+      float il = 1.0f / f_sqrt(l2), lim = f_min(near * il * 0.5f, 0.25f);
+      for (int i = 0; i < nRim; i++) {
+        int w = RIM[i]; float px = RS[w].x - ax, py = RS[w].y - ay, t = (px * ex + py * ey) / l2;
+        if (t < lim || t > 1 - lim || RS[w].z != RS[a].z) continue;
+        if (f_abs(px * ey - py * ex) * il > eps) continue;
+        best = w; bt = t; break;
+      }
+      if (best < 0) continue;
+      int t = ET0[e], *c = TR + t * 3, k = 0;
+      while (k < 3 && !((c[k] == a && c[(k + 1) % 3] == b) || (c[k] == b && c[(k + 1) % 3] == a))) k++;
+      if (k == 3) continue;                                   // its triangle was divided a moment ago: next pass
+      int u = c[k], v = c[(k + 1) % 3], o = c[(k + 2) % 3], m = lerpVertex(u, v, u == a ? bt : 1 - bt, 1);
+      if (m < 0) break;
+      RS[m].x = RS[best].x; RS[m].y = RS[best].y;
+      c[0] = u; c[1] = m; c[2] = o;
+      int *d = TR + nT++ * 3; d[0] = m; d[1] = v; d[2] = o;
+      some = 1;
+    }
+    if (!some) break;
+    split = 1; buildEdges(); linkTwins();
+  }
+  if (split || moved) { buildEdges(); rebuildConstraints(); linkTwins(); }
+  rimTopo = topoN;
+}
+
+static int32_t CSZ[MAXV + 16];
+static int zipGroup(int v) {
+  int added = 0;
+  for (int q = TW[v]; q >= 0 && q != v; q = TW[q]) {
+    int dup = 0;
+    for (int k = 0; k < nZip && !dup; k++) dup = (ZA[k] == v && ZB[k] == q) || (ZA[k] == q && ZB[k] == v);
+    if (dup || nZip >= MAXZIP) continue;
+    vec3 d = v3(P[v].x - P[q].x, P[v].y - P[q].y, P[v].z - P[q].z);
+    float na = CSZ[UF[v]], nb = CSZ[UF[q]];
+    ZA[nZip] = v; ZB[nZip] = q; ZG[nZip] = len3(d); ZT[nZip] = 0;
+    ZW[nZip] = UF[v] == UF[q] || na + nb < 1 ? 0.5f : nb / (na + nb);      // the loose scrap travels, not the big sheet
+    nZip++; added++;
+  }
+  return added;
+}
+static void pieceSizes(void) { for (int i = 0; i < nV; i++) CSZ[i] = 0; for (int i = 0; i < nV; i++) CSZ[UF[i]]++; }
+
+// Starts closing every open edge within r of the ray, on the nearest layer that has one.
+EXPORT(sealAt) int sealAt(float ex, float ey, float ez, float dx, float dy, float dz, float r) {
+  if (!nT) return 0;
+  matchRims(); pieceSizes();
+  vec3 e = v3(ex, ey, ez), d = v3(dx, dy, dz); float r2 = r * r, zmin = 1e9f; int added = 0;
+  for (int pass = 0; pass < 2; pass++) for (int i = 0; i < nRim; i++) {
+    int v = RIM[i]; if (TW[v] < 0) continue;
+    vec3 x = sub3(v3(P[v].x, P[v].y, P[v].z), e); float t = d3(x, d); if (t < 0.02f) continue;
+    vec3 o = sub3(x, mul3(d, t)); float h = d3(o, o);
+    if (h > r2) {
+      // the pointer may run down the middle of a cut that gapes
+      for (int q = TW[v]; q != v && h > r2; q = TW[q]) {
+        vec3 s = v3(P[q].x - P[v].x, P[q].y - P[v].y, P[q].z - P[v].z); float ll = d3(s, s);
+        if (ll > 0.09f || ll < 1e-10f) continue;
+        vec3 sp = sub3(s, mul3(d, d3(s, d))); float k = f_clamp(-d3(o, sp) / (d3(sp, sp) + 1e-12f), 0, 1); vec3 c = add3(o, mul3(sp, k)); h = d3(c, c);
+      }
+      if (h > r2) continue;
+    }
+    if (pass == 0) { if (t < zmin) zmin = t; }
+    else if (t < zmin + 0.05f + 2 * r) added += zipGroup(v);
+  }
+  return added;
+}
+EXPORT(sealAll) int sealAll(void) {
+  if (!nT) return 0;
+  matchRims(); pieceSizes(); nZip = 0; int added = 0;
+  for (int i = 0; i < nRim; i++) if (TW[RIM[i]] >= 0 && firstTwin(RIM[i])) added += zipGroup(RIM[i]);
+  return added;
+}
+// Open edges that have a partner somewhere, i.e. what sealing could still close.
+EXPORT(openRims) int openRims(void) {
+  if (!nT) return 0;
+  if (twinTopo != topoN) linkTwins();
+  int n = 0; for (int i = 0; i < nRim; i++) n += TW[RIM[i]] >= 0;
+  return n;
+}
+
+static void solveZips(float h) {
+  for (int k = 0; k < nZip; k++) {
+    int a = ZA[k], b = ZB[k]; ZT[k] += h;
+    ZG[k] = f_max(0, ZG[k] - f_max(0.3f, ZG[k] * 6.0f) * h);
+    v128_t d = vsub(vl(P + b), vl(P + a)); float l = f_sqrt(dot3(d, d));
+    if (l <= ZG[k] || l < 1e-9f) continue;
+    float pa = P[a].w == 0 ? 0 : ZW[k], pb = P[b].w == 0 ? 0 : 1 - ZW[k]; if (pa + pb == 0) continue;
+    float s = (l - ZG[k]) / (l * (pa + pb)); d = wasm_f32x4_replace_lane(d, 3, 0.0f);
+    vs(P + a, vadd(vl(P + a), vmul(d, vsplat(s * pa)))); vs(P + b, vsub(vl(P + b), vmul(d, vsplat(s * pb))));
+  }
+}
+
+static void moveVertex(int to, int from) {
+  if (to == from) return;
+  P[to] = P[from]; Q[to] = Q[from]; V[to] = V[from]; N[to] = N[from]; TG[to] = TG[from]; WD[to] = WD[from]; RS[to] = RS[from]; PL[to] = PL[from];
+  FL[to] = FL[from]; MA[to] = MA[from]; WT[to] = WT[from]; WA[to] = WA[from]; GS[to] = GS[from]; OP[to] = OP[from]; RN[to] = RN[from]; WB[to] = WB[from];
+}
+
+// Partners that have met become one vertex, wherever that closes an edge.
+static int weldZips(void) {
+  if (!nZip) return 0;
+  float tol = PR[PR_SPACING] * 0.3f; int closed = 0; zipWait++;
+  for (int k = 0; k < nZip; k++) if (ZG[k] <= 0) {
+    v128_t d = vsub(vl(P + ZA[k]), vl(P + ZB[k]));
+    if (dot3(d, d) < tol * tol || ZT[k] > 1.2f) { ZG[k] = -1; closed++; }
+  }
+  if (!closed || (closed < nZip && zipWait < 10)) return 0;
+  zipWait = 0;
+  int32_t *G = MAP, *head = SNE, *next = ESPL;       // group of each vertex; open edges by their lower group
+  for (int i = 0; i < nV; i++) { G[i] = i; head[i] = -1; ONP[i] = 0; }
+  for (int k = 0; k < nZip; k++) if (ZG[k] < 0) { int a = ufFind(G, ZA[k]), b = ufFind(G, ZB[k]); if (a < b) G[b] = a; else G[a] = b; }
+  for (int i = 0; i < nV; i++) G[i] = ufFind(G, i);
+  for (int e = 0; e < nE; e++) if (ET1[e] < 0) {
+    int a = G[EA[e]], b = G[EB[e]]; if (a > b) { int x = a; a = b; b = x; }
+    int q = head[a]; for (; q >= 0; q = next[q]) if (G[EA[q]] == b || G[EB[q]] == b) break;
+    if (q >= 0) ONP[a] = ONP[b] = 1; else { next[e] = head[a]; head[a] = e; }
+  }
+  int any = 0;
+  for (int i = 0; i < nV; i++) { if (!ONP[G[i]]) G[i] = i; else if (G[i] != i) any = 1; }
+  if (!any) {          // a lone pair that closes nothing: let go in the end
+    int n = 0; for (int k = 0; k < nZip; k++) if (ZT[k] < 2.5f) { ZA[n] = ZA[k]; ZB[n] = ZB[k]; ZG[n] = f_max(ZG[k], 0); ZW[n] = ZW[k]; ZT[n++] = ZT[k]; }
+    nZip = n; return 0;
+  }
+  // average each group into its first vertex; a pinned member keeps its place
+  for (int i = 0; i < nV; i++) { SNT[i] = 1; SM[i].w = (FL[i] & F_PIN) ? 1.0f : 0.0f; }
+  for (int i = 0; i < nV; i++) {
+    int g = G[i]; if (g == i) continue;
+    if ((FL[i] & F_PIN) && SM[g].w == 0) { P[g] = P[i]; Q[g] = Q[i]; V[g] = V[i]; PL[g] = PL[i]; FL[g] |= F_PIN; SM[g].w = 1; WT[g] = f_max(WT[g], WT[i]); continue; }
+    WT[g] = f_max(WT[g], WT[i]); if (SM[g].w > 0) continue;
+    float n = SNT[g]++; v128_t t = vsplat(1.0f / (n + 1));
+    vs(P + g, vadd(vl(P + g), vmul(vsub(vl(P + i), vl(P + g)), t))); vs(Q + g, vadd(vl(Q + g), vmul(vsub(vl(Q + i), vl(Q + g)), t))); vs(V + g, vadd(vl(V + g), vmul(vsub(vl(V + i), vl(V + g)), t)));
+  }
+  // close the gaps the welded vertices leave in the arrays
+  int n = 0;
+  for (int i = 0; i < nV; i++) if (G[i] == i) { moveVertex(n, i); TOUCH[n] = ONP[i]; SO[i] = n++; }
+  for (int i = 0; i < nV; i++) G[i] = SO[G[i]];
+  int nWas = nV; nV = n;
+  for (int i = 0; i < nT * 3; i++) TR[i] = G[TR[i]];
+  for (int i = 0; i < nH; i++) if (HA[i] < MAXV) { HA[i] = G[HA[i]]; HB[i] = G[HB[i]]; }
+  for (int i = 0; i < nGrab; i++) GI[i] = G[GI[i]];
+  for (int i = 0; i < nTip; i++) TIP[i] = G[TIP[i]];
+  for (int i = 0; i < nTipB; i++) TIPB[i] = G[TIPB[i]];
+  int m = 0;
+  for (int i = 0; i < nMark; i++) { int a = G[MKA[i]], b = G[MKB[i]]; if (a != b && !TOUCH[a] && !TOUCH[b]) { MKA[m] = a; MKB[m++] = b; } }
+  nMark = m; m = 0;
+  for (int k = 0; k < nZip; k++) { int a = G[ZA[k]], b = G[ZB[k]]; if (a != b && ZT[k] < 2.5f) { ZA[m] = a; ZB[m] = b; ZG[m] = f_max(ZG[k], 0); ZW[m] = ZW[k]; ZT[m++] = ZT[k]; } }
+  nZip = m;
+  buildEdges();
+  if (separate()) {                    // copies that met in a point but share no closed edge part again
+    buildEdges(); linkTwins();
+    for (int i = n; i < nV; i++) if (TW[i] >= 0) zipGroup(i);      // and go on closing with the edges beside them
+  }
+  rebuildConstraints();
+  for (int i = 0; i < nV; i++) CI[i] = -1;
+  return nWas - n;
+}
+
+static void gape(void) {
+  float full = 1.0f / (1000.0f * WP[WP_WEIGHT] * WP[WP_SPACING] * (0.4f + PR[PR_TAUT]) + 1e-6f), k = 0.13f;
+  for (int i = 0; i < nRE; i++) {
+    int e = RE[i], a = SA[e], b = SB[e]; float w = (WA[a] / (MA[a] + 1e-9f) + WA[b] / (MA[b] + 1e-9f)) * full;      // 0..2: is water pressing on it?
+    SR[e] = REL[i] * (1 - k * REF[i] * f_min(w, 2));
+  }
+}
+
 // ------------------------------------------------------------------- step --
 
 static void integrate(float dt) {
@@ -1684,6 +2005,7 @@ EXPORT(step) int step(float dt) {
   updatePlastic();
   computeWind();
   if (wet) wick(dt);
+  if (nRE) gape();
   for (int s = 0; s < sub; s++) {
     if (s % nEvery == 0) computeNormals();
     if (wetCloth & 2) entrain(h);
@@ -1695,7 +2017,8 @@ EXPORT(step) int step(float dt) {
     solveStretch(h, s & 1);
     if (wetCloth & 2) for (int k = 0; k < 4; k++) solveStretch(h, (s ^ k ^ 1) & 1);      // water is heavy: carry the load without rubbery stretch
     if (s % bEvery == 0) solveBend(h, (s / bEvery) & 1, bEvery);
-    if (hasLRA) solveLRA();
+    if (hasLRA) for (int k = PR[PR_TAUT] > 0 && (wetCloth & 2) ? 6 : 1; k > 0; k--) solveLRA();
+    if (nZip) solveZips(h);
     if (self) {
       if (s % pEvery == 0) buildPairs(sthick, sthick * 0.55f);
       solvePairs();
@@ -1729,6 +2052,7 @@ EXPORT(step) int step(float dt) {
     G_POS[g][a] = G_POS[MAXGROUP + g][a]; G_ROT[g][a] = G_ROT[MAXGROUP + g][a];
   }
   int torn = tearPass();
+  torn += weldZips();
   // last line of defence against numerical blow-ups
   int bad = 0;
   for (int i = 0; i < nV; i++) {

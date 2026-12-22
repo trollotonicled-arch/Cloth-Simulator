@@ -30,13 +30,13 @@ export const SCENES = [
     fabric: 'chiffon', color: '#ece6da', env: 'gallery', cam: { az: 26, el: 4, dist: 1.75, target: [0, 1.12, 0] }, size: 1.55,
     build: () => ({
       sheets: [{ kind: 'rect', w: 1.55, h: 1.55, map: flat(1.62, 0, 0.03, 0.72) }],
-      colliders: [sculpt('bust', [0, 0.74, 0], 1.12), cylinder(0.17, 0.37, 0.012, [0, 0.37, 0], { mat: 'plaster' })],
+      colliders: [sculpt('bust', [0, 0.74, 0], 1.12, { friction: 4 }), cylinder(0.17, 0.37, 0.012, [0, 0.37, 0], { mat: 'plaster' })],
     }),
   },
   {
     id: 'sphere', name: 'Sphere drape', note: 'The classic. A square sheet drops over a ball and pools on the floor.',
     fabric: 'satin', color: '#a3142b', env: 'studio', cam: { az: 32, el: 17, dist: 3.3, target: [0, 0.42, 0] }, size: 1.9,
-    build: () => ({ sheets: [{ kind: 'rect', w: 1.9, h: 1.9, map: flat(1.08, 0, 0, 0.35) }], colliders: [sphere(0.42, [0, 0.46, 0], { mat: 'porcelain' })] }),
+    build: () => ({ sheets: [{ kind: 'rect', w: 1.9, h: 1.9, map: flat(1.08, 0, 0, 0.35) }], colliders: [sphere(0.42, [0, 0.46, 0], { mat: 'porcelain', friction: 4 })] }),
   },
   {
     id: 'curtain', name: 'Curtain', note: 'Gathered on brass rings with a light draught. Made for long vertical cuts.',
@@ -123,7 +123,7 @@ export const SCENES = [
   },
   {
     id: 'layers', name: 'Falling layers', note: 'Three loose sheets land on each other over a ball and a cube.',
-    fabric: 'chiffon', color: '#e08a4c', sheetHue: 0.13, env: 'sunset', cam: { az: 30, el: 20, dist: 2.7, target: [0.03, 0.22, 0] }, size: 2.3,
+    fabric: 'chiffon', color: '#e08a4c', sheetHue: 0.055, env: 'sunset', cam: { az: 30, el: 20, dist: 2.7, target: [0.03, 0.22, 0] }, size: 2.3,
     build: () => ({
       sheets: [0, 1, 2].map((i) => ({ kind: 'rect', w: 1.3, h: 1.3, map: flat(0.92 + i * 0.22, (i - 1) * 0.1, (1 - i) * 0.07, 0.25 + i * 0.52) })),
       colliders: [sphere(0.25, [-0.25, 0.25, 0.08], { mat: 'porcelain' }), box(0.19, 0.19, 0.19, 0.02, [0.32, 0.19, -0.1], { quat: axis(0, 1, 0, 0.5), mat: 'plaster' })],

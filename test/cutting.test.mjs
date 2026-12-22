@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ClothSim } from '../src/sim/cloth.js';
+import { outline } from '../src/ui/tools.js';
 import { area, checkMesh, finite, stroke, line, circle } from './helpers.mjs';
 
 test('a straight cut across the sheet leaves two clean pieces', async () => {
@@ -96,4 +97,15 @@ test('full-width cuts through crumpled layers always separate', async () => {
     }
   }
   assert.equal(whole, 0, `${whole} of ${n} cuts left the cloth connected`);
+});
+
+test('punched shapes leave exactly one hole and one offcut', async () => {
+  const eye = [0.6, 1.1, 2.6];
+  for (const [res, shape, r] of [[64, 'circle', 0.09], [64, 'star', 0.16], [96, 'heart', 0.12], [96, 'square', 0.06], [128, 'star', 0.1]]) {
+    const s = await ClothSim.create(); s.load('frame', res);
+    const dirs = outline(shape).map(([x, y]) => { const d = [x * r - eye[0], 0.98 + y * r - eye[1], -eye[2]], l = Math.hypot(...d); return d.map((v) => v / l); });
+    s.cutBegin(); for (let i = 1; i < dirs.length; i++) s.cutSegment(eye, dirs[i - 1], dirs[i]);
+    s.sweepCrumbs(); checkMesh(s, shape); s.step();
+    assert.equal(s.stats().pieces, 2, `${shape} at ${res}`); assert.ok(finite(s));
+  }
 });

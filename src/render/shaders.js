@@ -244,7 +244,13 @@ void main() { gl_Position = uViewProj * vec4(texelFetch(uPos, at(gl_VertexID), 0
 
 export const DEPTH_FS = COMMON + `
 uniform float uOpacity, uSeed;
-void main() { if (uOpacity < 0.995 && hash12(gl_FragCoord.xy + uSeed * 61.0) > uOpacity) discard; }`;
+void main() {
+  if (uOpacity < 0.995) {
+    // stratified over 2x2 texels, so that one filtered lookup already averages close to the true opacity
+    vec2 c = floor(gl_FragCoord.xy), q = mod(gl_FrontFacing ? c : c.yx + 1.0, 2.0);
+    if ((q.x + 2.0 * mod(q.x + q.y, 2.0) + hash12(floor(c * 0.5) + uSeed * 61.0)) * 0.25 > uOpacity) discard;
+  }
+}`;
 
 // ----------------------------------------------------------- cloth shading --
 export const CLOTH_FS = COMMON + LIGHTS + `

@@ -10,7 +10,7 @@ const TEXW = 1024;
 const KINDS = { porcelain: 0, marble: 1, plaster: 2, brass: 3, steel: 4, walnut: 5, lacquer: 6, linen: 7 };
 
 export const QUALITY = {
-  low: { dome: 6, tile: 256, domePcf: 2, key: 1024, block: 6, pcf: 8, tess: 1, msaa: 2, update: 2, mirror: 0.35 },
+  low: { dome: 8, tile: 256, domePcf: 3, key: 1024, block: 6, pcf: 8, tess: 1, msaa: 2, update: 2, mirror: 0.35 },
   medium: { dome: 10, tile: 384, domePcf: 3, key: 1536, block: 8, pcf: 12, tess: 2, msaa: 4, update: 5, mirror: 0.5 },
   high: { dome: 16, tile: 512, domePcf: 4, key: 2048, block: 12, pcf: 20, tess: 2, msaa: 4, update: 16, mirror: 0.5 },
   ultra: { dome: 24, tile: 640, domePcf: 5, key: 3072, block: 16, pcf: 28, tess: 3, msaa: 4, update: 24, mirror: 0.75 },

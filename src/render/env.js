@@ -40,10 +40,10 @@ export const ENVIRONMENTS = [
   },
   {
     id: 'gallery', name: 'Marble gallery',
-    zenith: [0.85, 0.87, 0.9], horizon: [0.42, 0.415, 0.40], clouds: 0,
-    boxes: [[dir(0, 88), 0.9, 0.9, [4.6, 4.8, 5.1], 0.1, 0, 1], [dir(130, 14), 0.5, 0.9, [1.5, 1.42, 1.3], 0.4]],
-    key: { az: 28, el: 64, color: [1.0, 0.975, 0.94], power: 2.6, size: 14 },
-    floor: { kind: 3, color: [0.68, 0.665, 0.64], rough: 0.13, reflect: 1 }, back: { top: 0.62, low: 0.95, tint: [1.0, 0.985, 0.96], center: dir(180, 20) }, fade: 9, exposure: 0.52,
+    zenith: [0.30, 0.31, 0.33], horizon: [0.17, 0.165, 0.16], clouds: 0,
+    boxes: [[dir(-62, 56), 0.75, 0.55, [6.4, 6.7, 7.2], 0.12, 0, 1], [dir(128, 16), 0.32, 0.9, [2.5, 2.3, 2.0], 0.4]],
+    key: { az: -46, el: 48, color: [1.0, 0.975, 0.94], power: 4.6, size: 7 },
+    floor: { kind: 3, color: [0.68, 0.665, 0.64], rough: 0.13, reflect: 1 }, back: { top: 0.16, low: 0.42, tint: [1.0, 0.98, 0.95], center: dir(150, 14) }, fade: 8, exposure: 0.78,
   },
   {
     id: 'night', name: 'Night set',

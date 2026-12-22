@@ -284,6 +284,29 @@ export class ClothSim {
     if (n) this.syncCounts();
     return n;
   }
+  // Drops the specks that self-crossing strokes leave behind: loose pieces smaller than about one mesh cell.
+  sweepCrumbs() {
+    const { TR, R, UF } = this, area = new Map();
+    if (this.x.getNComp() < 2) return 0;
+    for (let t = 0; t < this.nt * 3; t += 3) {
+      const a = TR[t] * 4, b = TR[t + 1] * 4, c = TR[t + 2] * 4, k = UF[TR[t]];
+      area.set(k, (area.get(k) || 0) + 0.5 * Math.abs((R[b] - R[a]) * (R[c + 1] - R[a + 1]) - (R[b + 1] - R[a + 1]) * (R[c] - R[a])));
+    }
+    const limit = 1.3 * this.spacing ** 2, drop = new Set([...area].filter(([, a]) => a < limit).map(([k]) => k));
+    if (!drop.size) return 0;
+    const map = new Int32Array(this.nv).fill(-1); let n = 0, m = 0;
+    for (let i = 0; i < this.nv; i++) if (!drop.has(UF[i])) map[i] = n++;
+    for (let i = 0; i < this.nv; i++) {
+      const j = map[i]; if (j < 0 || j === i) continue;
+      for (const A of [this.P, this.Q, this.V, R, this.PL]) A.copyWithin(j * 4, i * 4, i * 4 + 4);
+      this.FL[j] = this.FL[i];
+    }
+    for (let t = 0; t < this.nt * 3; t += 3) if (map[TR[t]] >= 0) { for (let k = 0; k < 3; k++) TR[m + k] = map[TR[t + k]]; m += 3; }
+    let q = 0; const marks = this.x.getNMark();
+    for (let i = 0; i < marks; i++) { const a = map[this.MKA[i]], b = map[this.MKB[i]]; if (a >= 0 && b >= 0) { this.MKA[q] = a; this.MKB[q++] = b; } }
+    this.x.setMarks(q); this.x.setCounts(n, m / 3); this.x.rebuild(); this.syncCounts();
+    return drop.size;
+  }
   grabBegin(p, r) { return this.x.grabBegin(p[0], p[1], p[2], r); }
   grabMove(p) { this.x.grabMove(p[0], p[1], p[2]); }
   grabEnd() { this.x.grabEnd(); }

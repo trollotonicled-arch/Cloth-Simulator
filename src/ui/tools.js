@@ -1,0 +1,184 @@
+// Pointer input: camera gestures, the tools, and the 2D overlay that shows what they will do.
+import { S } from './settings.js';
+import { add, sub, scale, normalize } from '../math.js';
+
+const TAU = Math.PI * 2;
+
+// Outline of a punch shape, unit radius, closed.
+export function outline(shape) {
+  const p = [];
+  if (shape === 'square') { const s = 0.86; for (const [a, b] of [[[-s, -s], [s, -s]], [[s, -s], [s, s]], [[s, s], [-s, s]], [[-s, s], [-s, -s]]]) for (let i = 0; i < 7; i++) p.push([a[0] + ((b[0] - a[0]) * i) / 7, a[1] + ((b[1] - a[1]) * i) / 7]); }
+  else if (shape === 'star') { const v = []; for (let i = 0; i < 10; i++) { const r = i & 1 ? 0.45 : 1.08, a = (i / 10) * TAU + Math.PI / 2; v.push([Math.cos(a) * r, Math.sin(a) * r]); } for (let i = 0; i < 10; i++) for (let k = 0; k < 4; k++) { const a = v[i], b = v[(i + 1) % 10]; p.push([a[0] + ((b[0] - a[0]) * k) / 4, a[1] + ((b[1] - a[1]) * k) / 4]); } }
+  else if (shape === 'heart') for (let i = 0; i < 44; i++) { const t = (i / 44) * TAU + 0.35; p.push([Math.sin(t) ** 3, (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 15 + 0.12]); }
+  else for (let i = 0; i < 40; i++) { const a = (i / 40) * TAU; p.push([Math.cos(a), Math.sin(a)]); }
+  p.push(p[0].slice(), [p[0][0] + (p[1][0] - p[0][0]) * 0.6, p[0][1] + (p[1][1] - p[0][1]) * 0.6]);      // overlap closes the loop
+  return p;
+}
+
+export class Tools {
+  // app: { camera, send(msg), mesh() -> {P, tri, nt, pins}, wake() }
+  constructor(stage, overlay, app) {
+    this.el = stage; this.ov = overlay; this.g = overlay.getContext('2d'); this.app = app;
+    this.pointers = new Map(); this.mode = null; this.trail = []; this.hover = null; this.w = this.h = 1;
+    const on = (t, f, o) => stage.addEventListener(t, f, o);
+    on('pointerdown', (e) => this.down(e)); on('pointermove', (e) => this.move(e)); on('pointerup', (e) => this.up(e)); on('pointercancel', (e) => this.up(e, true));
+    on('pointerleave', () => { if (!this.mode) { this.hover = null; app.wake(); } });
+    on('contextmenu', (e) => e.preventDefault());
+    on('wheel', (e) => this.wheel(e), { passive: false });
+    on('dblclick', (e) => this.focus(e));
+  }
+
+  resize(w, h, dpr) { this.w = w; this.h = h; this.dpr = dpr; this.ov.width = Math.round(w * dpr); this.ov.height = Math.round(h * dpr); }
+  local(e) { const r = this.el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  ray(p) { return this.app.camera.ray((p[0] / this.w) * 2 - 1, 1 - (p[1] / this.h) * 2); }
+
+  // Nearest triangle under a screen point.
+  pick(p) {
+    const m = this.app.mesh(); if (!m.P) return null;
+    const o = this.app.camera.eye, d = this.ray(p), { P, tri: t, nt } = m;
+    let best = 1e9;
+    for (let i = 0; i < nt * 3; i += 3) {
+      const a = t[i] * 4, b = t[i + 1] * 4, c = t[i + 2] * 4, ax = P[a], ay = P[a + 1], az = P[a + 2];
+      const e1x = P[b] - ax, e1y = P[b + 1] - ay, e1z = P[b + 2] - az, e2x = P[c] - ax, e2y = P[c + 1] - ay, e2z = P[c + 2] - az;
+      const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x, det = e1x * px + e1y * py + e1z * pz;
+      if (det > -1e-14 && det < 1e-14) continue;
+      const k = 1 / det, tx = o[0] - ax, ty = o[1] - ay, tz = o[2] - az, u = (tx * px + ty * py + tz * pz) * k;
+      if (u < 0 || u > 1) continue;
+      const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, v = (d[0] * qx + d[1] * qy + d[2] * qz) * k;
+      if (v < 0 || u + v > 1) continue;
+      const s = (e2x * qx + e2y * qy + e2z * qz) * k;
+      if (s > 0.01 && s < best) best = s;
+    }
+    return best < 1e9 ? { p: add(o, scale(d, best)), t: best } : null;
+  }
+
+  // World point under the screen point at a fixed view depth.
+  atDepth(p, depth) { const d = this.ray(p), z = this.app.camera.axes()[2]; return add(this.app.camera.eye, scale(d, depth / -(d[0] * z[0] + d[1] * z[1] + d[2] * z[2]))); }
+
+  down(e) {
+    if (e.pointerType === 'mouse' && e.button > 2) return;
+    e.preventDefault(); this.el.focus({ preventScroll: true });
+    this.el.setPointerCapture(e.pointerId);
+    const p = this.local(e); this.pointers.set(e.pointerId, p); this.app.touched?.();
+    if (this.pointers.size > 1) { this.cancel(); this.mode = 'gesture'; this.gesture = null; return; }
+    this.last = p; this.hover = p;
+    if (this.app.locked() || e.button === 2 || e.altKey) { this.mode = e.shiftKey ? 'pan' : 'orbit'; return; }
+    if (e.button === 1) { this.mode = 'pan'; return; }
+    this[S.tool](p, e);
+    this.app.wake();
+  }
+
+  move(e) {
+    const p = this.local(e);
+    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (['punch', 'pin', 'ball', 'blow'].includes(S.tool)) this.app.wake(); return; }
+    this.pointers.set(e.pointerId, p); this.hover = p;
+    const c = this.app.camera, dx = p[0] - (this.last?.[0] ?? p[0]), dy = p[1] - (this.last?.[1] ?? p[1]);
+    switch (this.mode) {
+      case 'orbit': c.orbit(dx, dy); break;
+      case 'pan': c.pan(dx, dy, this.h); break;
+      case 'gesture': {
+        const [a, b] = [...this.pointers.values()]; if (!b) break;
+        const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d = Math.hypot(a[0] - b[0], a[1] - b[1]), g = this.gesture;
+        if (g) { c.orbit(m[0] - g.m[0], m[1] - g.m[1]); c.zoom(g.d / Math.max(d, 1)); }
+        this.gesture = { m, d }; break;
+      }
+      case 'grab': this.app.send({ type: 'drag', p: this.atDepth(p, this.depth) }); break;
+      case 'cut': for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) this.slice(this.local(q)); break;
+      case 'line': this.lineEnd = p; break;
+      case 'blow': this.puff(p); break;
+      default: break;
+    }
+    this.last = p; this.app.wake();
+  }
+
+  up(e, cancelled) {
+    if (!this.pointers.delete(e.pointerId)) return;
+    if (this.mode === 'gesture') { if (!this.pointers.size) this.mode = null; this.gesture = null; return; }
+    if (this.mode === 'line' && !cancelled) this.path([this.lineStart, this.lineEnd], 1);
+    if (this.mode === 'punch' && !cancelled) this.stamp(this.hover);
+    this.cancel();
+    if (e.pointerType !== 'mouse') this.hover = null;
+    this.app.wake();
+  }
+
+  cancel() {
+    if (this.mode === 'grab') this.app.send({ type: 'drop' });
+    if (this.mode === 'blow') this.app.send({ type: 'blow', on: false });
+    if (this.mode === 'cut') this.app.send({ type: 'cutEnd' });
+    this.mode = null; this.lineStart = this.cutLast = null;
+  }
+
+  wheel(e) {
+    e.preventDefault();
+    const d = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 30 : 1)));
+    if (this.mode === 'grab') { this.depth = Math.min(8, Math.max(0.2, this.depth * Math.exp(-d * 0.001))); this.app.send({ type: 'drag', p: this.atDepth(this.last, this.depth) }); }
+    else this.app.camera.zoom(Math.exp(d * 0.0014 * (e.ctrlKey ? 5 : 1)));
+    this.app.wake();
+  }
+
+  // Double-click with the grab tool looks at that spot and focuses the lens there.
+  focus(e) { if (S.tool !== 'grab' && !this.app.locked()) return; const q = this.pick(this.local(e)); if (q) { this.app.camera.goal.target = q.p; this.app.wake(); } }
+
+  // ---------------------------------------------------------------- tools
+  grab(p) {
+    const q = this.pick(p);
+    if (!q) { this.mode = 'orbit'; return; }
+    this.mode = 'grab'; this.depth = this.app.camera.depth(q.p);
+    this.app.send({ type: 'grab', p: q.p, r: S.grabSize });
+  }
+  knife(p) { this.mode = 'cut'; this.app.send({ type: 'cutBegin' }); this.cutLast = p; this.trail.push({ p, t: performance.now(), start: true }); }
+  slice(p) {
+    const a = this.cutLast; if (!a || Math.hypot(p[0] - a[0], p[1] - a[1]) < 3) return;
+    this.app.send({ type: 'cut', eye: this.app.camera.eye, a: this.ray(a), b: this.ray(p) });
+    this.cutLast = p; this.trail.push({ p, t: performance.now() });
+  }
+  line(p) { this.mode = 'line'; this.lineStart = p; this.lineEnd = p; }
+  path(pts, close = 0) {
+    const out = [];
+    for (let i = 1; i < pts.length; i++) { const [a, b] = [pts[i - 1], pts[i]], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 28)); for (let k = i > 1 ? 1 : 0; k <= n; k++) out.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]); }
+    if (out.length < 2 || (close && Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]) < 6)) return;
+    const t = performance.now(); out.forEach((q, i) => this.trail.push({ p: q, t, start: !i }));
+    this.app.send({ type: 'cutPath', eye: this.app.camera.eye, dirs: out.map((q) => this.ray(q)) });
+  }
+  punch() { this.mode = 'punch'; }
+  punchShape(p) {
+    const c = this.app.camera, q = this.pick(p), depth = q ? c.depth(q.p) : c.now.dist, r = (S.punchSize / (depth * Math.tan((c.fov * Math.PI) / 360))) * (this.h / 2);
+    return { hit: !!q, pts: outline(S.shape).map(([x, y]) => [p[0] + x * r, p[1] - y * r]) };
+  }
+  stamp(p) { if (!p) return; const s = this.punchShape(p); if (s.hit) { const t = performance.now(); s.pts.forEach((q, i) => this.trail.push({ p: q, t, start: !i })); this.app.send({ type: 'cutPath', eye: this.app.camera.eye, dirs: s.pts.map((q) => this.ray(q)) }); } }
+  pin(p) { const q = this.pick(p); if (q) this.app.send({ type: 'pin', p: q.p, r: S.pinSize, mode: 0 }); else this.mode = 'orbit'; }
+  blow(p) { this.mode = 'blow'; this.puff(p); }
+  puff(p) { this.app.send({ type: 'blow', on: true, o: this.app.camera.eye, d: this.ray(p), speed: S.blowPower }); }
+  ball(p) {
+    const c = this.app.camera, d = this.ray(p), q = this.pick(p), eye = c.eye, start = add(eye, scale(d, Math.min(0.35 + S.ballSize, c.now.dist * 0.3)));
+    // aim up a little, so that gravity brings the ball onto the spot that was clicked
+    const to = q ? q.p : add(eye, scale(d, c.now.dist)), t = Math.hypot(...sub(to, start)) / S.ballSpeed, v = scale(normalize(sub(to, start)), S.ballSpeed);
+    v[1] += Math.min(0.5 * S.gravity * t, S.ballSpeed * 0.7);
+    if (start[1] < S.ballSize) start[1] = S.ballSize + 0.01;
+    this.app.send({ type: 'ball', pos: start, vel: v, r: S.ballSize, mass: S.ballMass, mat: ['lacquer', 'steel', 'brass', 'porcelain'][(this.balls = (this.balls || 0) + 1) % 4] });
+  }
+
+  // -------------------------------------------------------------- overlay
+  // Returns true while something on the overlay is still animating.
+  draw(now) {
+    const g = this.g, d = this.dpr || 1; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, this.w, this.h);
+    if (this.app.locked()) { this.trail.length = 0; return false; }
+    const LIFE = 420; this.trail = this.trail.filter((q) => now - q.t < LIFE);
+    g.lineCap = g.lineJoin = 'round';
+    for (let i = 1; i < this.trail.length; i++) {
+      const a = this.trail[i - 1], b = this.trail[i]; if (b.start) continue;
+      const k = 1 - (now - b.t) / LIFE; g.strokeStyle = `rgba(255,255,255,${k * 0.95})`; g.lineWidth = 0.6 + k * 2.2;
+      g.beginPath(); g.moveTo(...a.p); g.lineTo(...b.p); g.stroke();
+    }
+    const dash = (path) => { path(); g.setLineDash([]); g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.45)'; g.stroke(); path(); g.setLineDash([6, 5]); g.lineWidth = 1.6; g.strokeStyle = '#fff'; g.stroke(); g.setLineDash([]); };
+    if (this.mode === 'line') dash(() => { g.beginPath(); g.moveTo(...this.lineStart); g.lineTo(...this.lineEnd); });
+    const p = this.hover;
+    if (p && S.tool === 'punch' && (!this.mode || this.mode === 'punch')) { const s = this.punchShape(p); g.globalAlpha = s.hit ? 1 : 0.35; dash(() => { g.beginPath(); s.pts.forEach((q, i) => (i ? g.lineTo(...q) : g.moveTo(...q))); }); g.globalAlpha = 1; }
+    if (p && this.mode === 'blow') { const r = 16 + ((now / 14) % 26); g.strokeStyle = `rgba(255,255,255,${0.7 * (1 - (r - 16) / 26)})`; g.lineWidth = 1.5; g.beginPath(); g.arc(...p, r, 0, TAU); g.stroke(); }
+    if (S.tool === 'pin') {
+      const m = this.app.mesh(), pins = m.pins || [], n = Math.max(1, Math.ceil(pins.length / 260)); g.fillStyle = '#ff6a4d'; g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1;
+      for (let i = 0; i < pins.length; i += n) { const o = pins[i] * 4, q = m.P && this.app.camera.project([m.P[o], m.P[o + 1], m.P[o + 2]]); if (q) { g.beginPath(); g.arc(((q[0] + 1) / 2) * this.w, ((1 - q[1]) / 2) * this.h, 3, 0, TAU); g.fill(); g.stroke(); } }
+    }
+    return this.trail.length > 0 || this.mode === 'blow';
+  }
+}

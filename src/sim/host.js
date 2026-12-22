@@ -2,7 +2,7 @@
 import { ClothSim, SHEET_STRIDE } from './cloth.js';
 
 export function createHost(post) {
-  let sim = null, ready = null, sentTopo = -1, pinsDirty = true, seq = 0;
+  let sim = null, ready = null, sentTopo = -1, pinsDirty = true, seq = 0, hits = 0;
   const pool = [];
 
   const topology = () => {
@@ -41,9 +41,11 @@ export function createHost(post) {
       if (m.params) sim.setParams(m.params);
       sim.load(m.scene, m.res); sentTopo = -1; sim.collidersDirty = true;
       // give the scene a head start, so that it opens mid-motion
-      for (let i = 0; i < (m.warm || 0); i++) sim.step(1 / 60);
+      const t = performance.now(), warm = m.warm || 0;
+      for (let i = 0; i < warm; i++) sim.step(1 / 60);
+      const ms = (performance.now() - t) / (warm || 1);
       sim.x.computeFrame(); frame();
-      post({ type: 'loaded', scene: m.scene });
+      post({ type: 'loaded', scene: m.scene, res: m.res, ms, nv: sim.nv });
     },
     tick(m) {
       if (m.buf) pool.push(m.buf);
@@ -52,9 +54,10 @@ export function createHost(post) {
       if (m.steps || m.force) { sim.x.computeFrame(); frame(performance.now() - t, m.steps); }
       else post({ type: 'idle' });
     },
-    cutBegin: () => sim.cutBegin(),
-    cut: (m) => { const n = sim.cutSegment(m.eye, m.a, m.b); if (n) post({ type: 'cut', n }); },
-    cutPath: (m) => { sim.cutBegin(); let n = 0; for (let i = 1; i < m.dirs.length; i++) n += sim.cutSegment(m.eye, m.dirs[i - 1], m.dirs[i]); post({ type: 'cut', n }); },
+    cutBegin: () => { hits = 0; sim.cutBegin(); },
+    cut: (m) => { const n = sim.cutSegment(m.eye, m.a, m.b); hits += n; if (n) post({ type: 'cut', n }); },
+    cutEnd: () => { if (hits) sim.sweepCrumbs(); else sim.undoStack.pop(); },      // a stroke that missed leaves nothing to undo
+    cutPath: (m) => { sim.cutBegin(); let n = 0; for (let i = 1; i < m.dirs.length; i++) n += sim.cutSegment(m.eye, m.dirs[i - 1], m.dirs[i]); if (n) sim.sweepCrumbs(); else sim.undoStack.pop(); post({ type: 'cut', n }); },
     undo: () => sim.undo(),
     grab: (m) => sim.grabBegin(m.p, m.r), drag: (m) => sim.grabMove(m.p), drop: () => sim.grabEnd(),
     pin: (m) => { sim.pin(m.p, m.r, m.mode); pinsDirty = true; }, unpinAll: () => { sim.unpinAll(); pinsDirty = true; },

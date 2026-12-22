@@ -1,0 +1,90 @@
+// End-to-end checks of the real page with real pointer input. Needs Playwright with Chromium.
+// node test/ui.e2e.mjs [desktop|presets|phone|single] [--shots dir]
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..'), args = process.argv.slice(2), at = args.indexOf('--shots'), shots = at >= 0 ? args.splice(at, 2)[1] : null;
+const types = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.webp': 'image/webp' };
+const srv = createServer((q, r) => { const p = new URL(q.url, 'http://x').pathname; try { const d = readFileSync(join(root, p === '/' ? 'index.html' : p)); r.writeHead(200, { 'content-type': types[extname(p)] || 'text/html' }); r.end(d); } catch { r.writeHead(p === '/favicon.ico' ? 204 : 404); r.end(); } }).listen(0);
+await new Promise((r) => srv.once('listening', r));
+const url = `http://localhost:${srv.address().port}/`;
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+
+async function open(options, to = url) {
+  const ctx = await browser.newContext({ viewport: { width: 1000, height: 640 }, ...options }), p = await ctx.newPage(); p.errors = [];
+  // software rendering is slow: start from saved settings that are cheap to draw
+  await ctx.addInitScript((s) => { try { if (!localStorage.getItem('cloth-simulator:state')) localStorage.setItem('cloth-simulator:state', s); } catch { /* no storage */ } }, JSON.stringify({ scene: 'veil', quality: 'low', renderScale: 0.35, reflections: false, bloom: 0, res: 64, autoScale: false, tool: 'knife' }));
+  p.on('console', (m) => { if (['error', 'warning'].includes(m.type()) && !/ReadPixels|GPU stall|swiftshader|software WebGL/i.test(m.text())) p.errors.push(m.text().slice(0, 500)); });
+  p.on('pageerror', (e) => p.errors.push(String(e.stack || e).slice(0, 800)));
+  await p.goto(to); await p.waitForSelector('#loading.done', { state: 'attached', timeout: 45000 });
+  return p;
+}
+const shot = (p, n) => shots && p.screenshot({ path: join(shots, `e2e-${n}.png`) });
+const stat = async (p, re) => +(((await p.textContent('#stats')).match(re) || [])[1] || '0').replace(/,/g, '');
+const pieces = (p) => stat(p, /([\d,]+) piece/), points = (p) => stat(p, /([\d,]+) point/);
+const until = async (f, what, ms = 25000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await f()) return; await new Promise((r) => setTimeout(r, 150)); } assert.fail(`timed out: ${what}`); };
+const drag = async (p, pts, o = {}) => { await p.mouse.move(...pts[0]); await p.mouse.down(o); for (const q of pts.slice(1)) await p.mouse.move(...q, { steps: 8 }); await p.mouse.up(o); };
+const clean = (p) => assert.deepEqual(p.errors, [], 'console errors');
+const scene = async (p, name) => { await p.click('#tab-scene'); await p.click(`.card:has-text("${name}")`); await until(async () => (await p.textContent('#subtitle')).startsWith(name), name); await p.waitForTimeout(1200); };
+
+const suites = {
+  async desktop() {
+    const p = await open(); await shot(p, 'first');
+    await scene(p, 'Cutting frame');
+    await until(async () => (await pieces(p)) === 1, 'one piece'); const n0 = await points(p);
+    await p.keyboard.press('c'); await drag(p, [[180, 300], [330, 280], [480, 310]]);
+    await until(async () => (await points(p)) > n0, 'freehand cut adds points'); await p.waitForTimeout(1500); await shot(p, 'cut');
+    await p.keyboard.press('Control+z'); await until(async () => (await points(p)) === n0, 'undo restores the mesh');
+    await p.keyboard.press('h'); await p.mouse.click(330, 300); await until(async () => (await pieces(p)) === 2, 'punch cuts a piece out');
+    await p.keyboard.press('x'); await drag(p, [[180, 420], [480, 430]]); await until(async () => (await points(p)) > n0 + 60, 'straight cut');
+    await p.keyboard.press('t'); await p.mouse.click(330, 200); await p.waitForTimeout(900); await shot(p, 'punch');
+    // a stroke that misses the cloth leaves nothing to undo
+    const undo = p.locator('#transport [aria-label="Undo cut"]'); await undo.click(); await undo.click(); await until(() => undo.isDisabled(), 'undo is used up');
+    await p.keyboard.press('c'); await drag(p, [[20, 600], [60, 610]]); await p.waitForTimeout(1200); assert.ok(await undo.isDisabled(), 'a missed cut is not undoable');
+    // pause holds the cloth still, but cuts still apply
+    await p.keyboard.press(' '); await p.waitForTimeout(500); const n1 = await points(p); await drag(p, [[200, 250], [450, 260]]); await until(async () => (await points(p)) > n1, 'cutting while paused'); await p.keyboard.press(' ');
+    await p.keyboard.press('g'); await drag(p, [[330, 330], [400, 380]]); await p.keyboard.press('p'); await p.mouse.click(300, 320); await p.keyboard.press('b'); await p.mouse.move(330, 300); await p.mouse.down(); await p.waitForTimeout(500); await p.mouse.up();
+    await drag(p, [[500, 100], [420, 140]], { button: 'right' });
+    clean(p);
+  },
+  async presets() {
+    const p = await open();
+    await p.click('#tab-fabric'); await p.click('.swatch:has-text("Denim")'); await until(async () => (await p.textContent('#subtitle')).includes('denim'), 'fabric changes'); await p.click('.chip:has-text("Tartan")'); await p.waitForTimeout(600); await shot(p, 'fabric');
+    await p.click('#tab-physics'); const w = p.locator('#page-physics').getByLabel('Weight', { exact: true }); const v0 = await w.inputValue(); await w.fill('900'); assert.notEqual(v0, await w.inputValue());
+    assert.ok(await p.locator('.row.changed').count(), 'a changed slider is marked'); await p.getByRole('button', { name: 'Reset Weight' }).click(); assert.equal(await w.inputValue(), v0, 'reset returns to the preset');
+    const val = p.locator('#page-physics').getByLabel('Weight value'); await val.fill('300'); await val.press('Enter'); assert.equal(await val.inputValue(), '300'); await shot(p, 'physics');
+    await p.click('#tab-world'); await p.click('.chip:has-text("Gale")'); await p.locator('.pad').first().click({ position: { x: 80, y: 40 } }); await p.waitForTimeout(500); await shot(p, 'world');
+    await p.click('#tab-light'); await p.click('.card:has-text("Night set")'); await p.locator('#page-light .pad').click({ position: { x: 30, y: 60 } }); await p.waitForTimeout(700); await shot(p, 'light');
+    await p.click('#tab-camera'); await p.locator('#page-camera select').nth(1).selectOption({ label: 'Stretch map' }); await p.waitForTimeout(500); assert.ok(await p.isVisible('#legend')); await shot(p, 'camera');
+    await p.click('#tab-scene'); await p.getByLabel('Preset name').fill('Mine'); await p.locator('#page-scene').getByRole('button', { name: 'Save', exact: true }).click(); assert.equal(await p.locator('.pname').textContent(), 'Mine');
+    await p.waitForTimeout(700); await p.reload(); await p.waitForSelector('#loading.done', { state: 'attached', timeout: 45000 }); assert.ok((await p.textContent('#subtitle')).includes('denim'), 'settings survive a reload'); assert.equal(await p.locator('.pname').count(), 1);
+    await p.click('text=Load a code'); await p.fill('#codetext', 'nonsense'); await p.click('#codeload'); assert.ok((await p.textContent('#codeerror')).length > 5); await p.keyboard.press('Escape');
+    await p.keyboard.press('n'); await p.waitForTimeout(800); await p.keyboard.press('u'); await p.waitForTimeout(500); await shot(p, 'random');
+    clean(p);
+  },
+  async photo() {
+    const p = await open({ viewport: { width: 620, height: 460 } }); await p.waitForTimeout(2500);
+    await p.keyboard.press('f'); await until(async () => parseInt(await p.textContent('#phototext')) >= 8, 'photo samples accumulate'); await shot(p, 'photo');
+    const [d] = await Promise.all([p.waitForEvent('download', { timeout: 20000 }), p.click('#photosave')]); const f = readFileSync(await d.path()); assert.ok(f.length > 60000 && f[1] === 0x50, `a real PNG is saved, ${f.length} bytes`);
+    await p.click('#photodone'); assert.ok(await p.isVisible('#tools')); clean(p);
+  },
+  async phone() {
+    const p = await open({ ...devices['iPhone 13'] }); await p.waitForTimeout(1500); await shot(p, 'phone');
+    const bad = await p.evaluate(() => [...document.querySelectorAll('#transport button, #tools button')].filter((b) => b.offsetParent && (b.getBoundingClientRect().right > innerWidth + 1 || b.getBoundingClientRect().left < 0)).map((b) => b.ariaLabel)); assert.deepEqual(bad, [], 'controls off screen');
+    const n0 = await points(p), cdp = await p.context().newCDPSession(p), t = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    void n0; await t('touchStart', 120, 330); for (let i = 1; i <= 16; i++) await t('touchMove', 120 + i * 11, 330 + i); await t('touchEnd'); await until(async () => !(await p.locator('#transport [aria-label="Undo cut"]').isDisabled()), 'touch cut'); await p.waitForTimeout(800); await shot(p, 'phone-cut');
+    await p.click('#transport [aria-label="Settings"]'); await p.click('#tab-fabric'); await p.waitForTimeout(500); await shot(p, 'phone-panel'); clean(p);
+  },
+  async single() {      // the one-file build, opened straight from disk
+    const p = await open({}, `file://${join(root, 'dist/cloth-simulator.html')}`); await scene(p, 'Cutting frame'); const n0 = await points(p);
+    await p.keyboard.press('x'); await drag(p, [[180, 300], [480, 310]]); await until(async () => (await points(p)) > n0, 'cut in the single file'); assert.ok(await p.evaluate(() => getComputedStyle(document.querySelector('.thumb')).backgroundImage.startsWith('url("data:'))); clean(p);
+  },
+};
+let failed = 0;
+await Promise.all(Object.entries(suites).filter(([k]) => !args.length || args.includes(k)).map(async ([k, f]) => { const t = Date.now(); try { await f(); console.log(`ok   ${k} (${((Date.now() - t) / 1000).toFixed(1)} s)`); } catch (e) { failed++; console.log(`FAIL ${k}\n${e.stack}`); } }));
+await browser.close(); srv.close(); process.exit(failed ? 1 : 0);

@@ -1,0 +1,178 @@
+// Builds the settings panel from the schema in settings.js and keeps it in step with the state.
+import { S, base, touch, TABS, TOOLS, PRINT_NAMES, CONDITIONS, presets, setPresets, snapshot } from './settings.js';
+import { SCENES } from '../sim/scenes.js';
+import { FABRICS } from '../fabrics.js';
+import { ENVIRONMENTS } from '../render/env.js';
+import { clamp } from '../math.js';
+import { ICONS } from './icons.js';
+
+export const h = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v; else if (k === 'html') e.innerHTML = v; else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v;
+    else if (v === true) e.setAttribute(k, ''); else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  e.append(...kids.filter((k) => k != null));
+  return e;
+};
+let uid = 0;
+
+export class Panel {
+  // on: { change(key), scene(id), fabric(id), env(id), condition(c), action(name), image(file), preset(data) }
+  constructor(root, toolbar, on) { this.on = on; this.syncers = []; this.build(root); this.buildTools(toolbar); this.sync(); }
+
+  sync() { for (const f of this.syncers) f(); }
+  set(k, v) { S[k] = v; touch(k); this.on.change(k); this.sync(); }
+
+  // ------------------------------------------------------------- controls
+  control(c) { return this[c.t](c); }
+
+  slider(c) {
+    const id = `c${++uid}`, k = c.k, log = c.log, scale = c.scale || 1, dp = c.dp ?? 2;
+    const to = (v) => (log ? Math.log(v / c.min) / Math.log(c.max / c.min) : (v - c.min) / (c.max - c.min));
+    const from = (x) => { let v = log ? c.min * (c.max / c.min) ** x : c.min + x * (c.max - c.min); if (c.step) v = Math.round(v / c.step) * c.step; return v; };
+    const fmt = (v) => { const x = v * scale; return x !== 0 && Math.abs(x) < 10 ** -dp ? x.toPrecision(1) : x.toFixed(Math.abs(x) >= 100 ? Math.min(dp, 0) : dp); };
+    const name = h('label', { for: id, text: c.label, title: c.tip });
+    const reset = h('button', { class: 'reset', type: 'button', title: 'Back to the preset value', 'aria-label': `Reset ${c.label}`, html: ICONS.reset, onclick: () => { S[k] = base[k]; this.on.change(k); this.sync(); } });
+    const num = h('input', { type: 'text', inputmode: 'decimal', class: 'num', 'aria-label': `${c.label} value` });
+    const range = h('input', { type: 'range', id, min: 0, max: 1000, step: 1 });
+    range.addEventListener('input', () => this.set(k, from(range.value / 1000)));
+    num.addEventListener('change', () => { const v = parseFloat(num.value.replace(',', '.')); if (Number.isFinite(v)) this.set(k, clamp(v / scale, c.min, c.max)); this.sync(); });
+    num.addEventListener('focus', () => num.select());
+    num.addEventListener('keydown', (e) => { if (e.key === 'Enter') num.blur(); });
+    const row = h('div', { class: 'row slider' }, h('div', { class: 'head' }, name, reset, h('span', { class: 'val' }, num, h('span', { class: 'unit', text: c.unit || '' }))), range);
+    this.syncers.push(() => {
+      const x = clamp(to(S[k]), 0, 1) * 1000, text = fmt(S[k]);
+      if (document.activeElement !== range || Math.abs(range.value - x) > 1) range.value = x;
+      if (document.activeElement !== num) num.value = text;
+      num.style.width = `${Math.max(text.length, 2) + 1.2}ch`;
+      range.style.setProperty('--f', `${x / 10}%`); range.setAttribute('aria-valuetext', `${text} ${c.unit || ''}`);
+      const changed = k in base && Math.abs(to(base[k]) - to(S[k])) > 0.002; row.classList.toggle('changed', changed); reset.tabIndex = changed ? 0 : -1;
+    });
+    return row;
+  }
+
+  toggle(c) {
+    const box = h('input', { type: 'checkbox', role: 'switch', onchange: () => this.set(c.k, box.checked) });
+    this.syncers.push(() => { box.checked = S[c.k]; });
+    return h('label', { class: 'row toggle', title: c.tip }, h('span', { text: c.label }), box);
+  }
+
+  select(c) {
+    const s = h('select', { onchange: () => this.set(c.k, c.opts[s.selectedIndex][0]) }, ...c.opts.map(([, t]) => h('option', { text: t })));
+    this.syncers.push(() => { s.selectedIndex = Math.max(0, c.opts.findIndex(([v]) => v === S[c.k])); });
+    return h('label', { class: 'row select', title: c.tip }, h('span', { text: c.label }), s);
+  }
+
+  button(c) { return h('button', { type: 'button', class: 'btn small', text: c.label, onclick: () => this.on.action(c.act) }); }
+
+  // -------------------------------------------------------------- layout
+  build(root) {
+    const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Settings' }), body = h('div', { class: 'body' });
+    this.pages = {};
+    const show = (id, focus) => {
+      this.tab = id;
+      for (const [k, p] of Object.entries(this.pages)) { const on = k === id; p.page.hidden = !on; p.tab.setAttribute('aria-selected', on); p.tab.tabIndex = on ? 0 : -1; if (on && focus) p.tab.focus(); }
+      body.scrollTop = 0;
+    };
+    this.show = show;
+    TABS.forEach((t, i) => {
+      const tab = h('button', { type: 'button', role: 'tab', id: `tab-${t.id}`, 'aria-controls': `page-${t.id}`, text: t.name, onclick: () => show(t.id) });
+      tab.addEventListener('keydown', (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { e.preventDefault(); show(TABS[(i + d + TABS.length) % TABS.length].id, true); } });
+      const page = h('div', { class: 'page', role: 'tabpanel', id: `page-${t.id}`, 'aria-labelledby': `tab-${t.id}` });
+      for (const s of t.sections) {
+        const sec = h('section', {});
+        if (s.title) sec.append(h('h2', {}, h('span', { text: s.title }), s.reset ? h('button', { type: 'button', class: 'link', text: 'Reset to preset', onclick: () => this.on.action('resetFabric') }) : null));
+        if (s.custom) sec.append(...[this[s.custom]()].flat());
+        for (const c of s.items || []) sec.append(this.control(c));
+        page.append(sec);
+      }
+      this.pages[t.id] = { tab, page }; tabs.append(tab); body.append(page);
+    });
+    root.append(tabs, body);
+    show('scene');
+  }
+
+  buildTools(bar) {
+    this.toolBtns = TOOLS.map((t) => h('button', { type: 'button', class: 'tool', title: `${t.name} (${t.key})`, 'aria-label': t.name, html: ICONS[t.id], onclick: () => this.on.action('tool', t.id) }));
+    bar.append(...this.toolBtns);
+    const opt = document.getElementById('toolopts');
+    const groups = TOOLS.map((t) => { const g = h('div', { class: 'opts' }, ...t.items.map((c) => this.control(c))); opt.append(g); return g; });
+    this.syncers.push(() => TOOLS.forEach((t, i) => { const on = t.id === S.tool; this.toolBtns[i].setAttribute('aria-pressed', on); groups[i].hidden = !on; if (on) opt.hidden = !t.items.length; }));
+  }
+
+  // ------------------------------------------------------------- galleries
+  scenes() {
+    const cards = SCENES.map((c, i) => h('button', { type: 'button', class: 'card', title: c.note, onclick: () => this.on.scene(c.id) }, h('span', { class: 'thumb', style: `--i:${i}` }), h('span', { class: 'name', text: c.name })));
+    const note = h('p', { class: 'note' });
+    this.syncers.push(() => { SCENES.forEach((c, i) => { cards[i].setAttribute('aria-pressed', c.id === S.scene); if (c.id === S.scene) note.textContent = c.note; }); });
+    return [h('div', { class: 'cards' }, ...cards), note, this.toggle({ k: 'keepLook', label: 'Keep my fabric and light when switching' })];
+  }
+
+  fabrics() {
+    const out = [], items = [];
+    for (const g of [...new Set(FABRICS.map((f) => f.group))]) {
+      const row = h('div', { class: 'swatches' });
+      FABRICS.forEach((f, i) => { if (f.group !== g) return; const b = h('button', { type: 'button', class: 'swatch', onclick: () => this.on.fabric(f.id) }, h('span', { class: 'weave', style: `--i:${i}` }), h('span', { class: 'name', text: f.name })); items.push([f.id, b]); row.append(b); });
+      out.push(h('h3', { text: g }), row);
+    }
+    this.syncers.push(() => items.forEach(([id, b]) => b.setAttribute('aria-pressed', id === S.fabric)));
+    return out;
+  }
+
+  print() {
+    const colour = (k, label) => { const i = h('input', { type: 'color', 'aria-label': label, oninput: () => this.set(k, i.value) }); this.syncers.push(() => { i.value = S[k]; }); return h('label', { class: 'colour' }, i, h('span', { text: label })); };
+    const chips = Object.entries(PRINT_NAMES).filter(([k]) => k !== 'image').map(([k, n]) => [k, h('button', { type: 'button', class: 'chip', text: n, onclick: () => this.set('print', k) })]);
+    const file = h('input', { type: 'file', accept: 'image/*', class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: () => { if (file.files[0]) this.on.image(file.files[0]); file.value = ''; } });
+    const own = h('button', { type: 'button', class: 'chip', text: 'Use an image\u2026', onclick: () => file.click() });
+    this.syncers.push(() => { chips.forEach(([k, b]) => b.setAttribute('aria-pressed', S.print === k)); own.setAttribute('aria-pressed', S.print === 'image'); });
+    return [h('div', { class: 'colours' }, colour('color', 'Main'), colour('color2', 'Second'), colour('color3', 'Third')), h('div', { class: 'chips' }, ...chips.map(([, b]) => b), own, file)];
+  }
+
+  envs() {
+    const items = ENVIRONMENTS.map((e, i) => h('button', { type: 'button', class: 'card', onclick: () => this.on.env(e.id) }, h('span', { class: 'thumb env', style: `--i:${i}` }), h('span', { class: 'name', text: e.name })));
+    this.syncers.push(() => ENVIRONMENTS.forEach((e, i) => items[i].setAttribute('aria-pressed', e.id === S.env)));
+    return h('div', { class: 'cards' }, ...items);
+  }
+
+  conditions() { return h('div', { class: 'chips' }, ...CONDITIONS.map((c) => h('button', { type: 'button', class: 'chip', text: c.name, onclick: () => this.on.condition(c) }))); }
+
+  // A round pad. Drag to aim; the sliders below it do the same from the keyboard.
+  pad(read, write, hint) {
+    const dot = h('span', { class: 'dot' }), line = h('span', { class: 'ray' }), pad = h('div', { class: 'pad', 'aria-hidden': 'true' }, line, dot);
+    const move = (e) => { const r = pad.getBoundingClientRect(); write(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1); };
+    pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture(e.pointerId); move(e); });
+    pad.addEventListener('pointermove', (e) => { if (pad.hasPointerCapture(e.pointerId)) move(e); });
+    this.syncers.push(() => { const [x, y] = read(); dot.style.left = `${50 + x * 50}%`; dot.style.top = `${50 + y * 50}%`; line.style.width = `${Math.hypot(x, y) * 50}%`; line.style.transform = `rotate(${Math.atan2(y, x)}rad)`; });
+    return h('div', { class: 'padrow' }, pad, h('p', { text: hint }));
+  }
+  winddial() {
+    const M = 20;
+    return this.pad(
+      () => { const a = (S.windDir * Math.PI) / 180, r = Math.sqrt(clamp(S.windSpeed / M, 0, 1)); return [Math.cos(a) * r, -Math.sin(a) * r]; },
+      (x, y) => { const r = Math.min(Math.hypot(x, y), 1); S.windDir = (Math.atan2(-y, x) * 180) / Math.PI; this.set('windSpeed', r < 0.08 ? 0 : r * r * M); },
+      'Seen from above, with the front of the scene at the bottom. The dot shows where the wind blows to; further out is stronger.');
+  }
+  keypad() {
+    return this.pad(
+      () => { const a = (S.keyAz * Math.PI) / 180, r = (90 - S.keyEl) / 90; return [Math.sin(a) * r, Math.cos(a) * r]; },
+      (x, y) => { const r = Math.min(Math.hypot(x, y), 0.966); S.keyAz = (Math.atan2(x, y) * 180) / Math.PI; this.set('keyEl', 90 - r * 90); },
+      'Seen from above, with the front of the scene at the bottom. Drag the light around the cloth. The centre is directly overhead.');
+  }
+
+  presets() {
+    const list = h('div', { class: 'plist' }), name = h('input', { type: 'text', maxlength: 40, placeholder: 'Preset name', 'aria-label': 'Preset name' });
+    const draw = () => {
+      const p = presets();
+      list.replaceChildren(...p.map((x, i) => h('div', { class: 'pitem' }, h('button', { type: 'button', class: 'pname', text: x.name, onclick: () => this.on.preset(x.data) }),
+        h('button', { type: 'button', class: 'icon', 'aria-label': `Delete ${x.name}`, title: 'Delete', html: ICONS.trash, onclick: () => { setPresets(presets().filter((_, j) => j !== i)); draw(); } }))));
+      if (!p.length) list.append(h('p', { class: 'note', text: 'Save the current scene, fabric, light and every slider under a name.' }));
+    };
+    const save = () => { const p = presets(), n = name.value.trim() || `Preset ${p.length + 1}`, at = p.findIndex((x) => x.name === n), item = { name: n, data: snapshot() }; if (at >= 0) p[at] = item; else p.push(item); setPresets(p); name.value = ''; draw(); };
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+    draw();
+    return [list, h('div', { class: 'inline' }, name, h('button', { type: 'button', class: 'btn', text: 'Save', onclick: save })),
+      h('div', { class: 'inline' }, h('button', { type: 'button', class: 'btn', text: 'Copy settings code', onclick: () => this.on.action('copy') }), h('button', { type: 'button', class: 'btn', text: 'Load a code', onclick: () => this.on.action('loadCode') }))];
+  }
+}

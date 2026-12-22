@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cloth Simulator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Real-time cloth you can cut, tear, pin and throw things at, with photorealistic fabrics.">
+<meta name="claude:search" content="cloth simulation, fabric, cut cloth, tear, physics sandbox, WebGL2, WebAssembly">
+<meta name="theme-color" content="#141517">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141517'/%3E%3Cg fill='none' stroke='%23ff6a4d' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='9' cy='9.5' r='3.6'/%3E%3Ccircle cx='9' cy='22.5' r='3.6'/%3E%3Cpath d='M12 11.7 26 22M12 20.3 26 10'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main id="app">
+  <div id="stage" tabindex="0" role="application" aria-label="Cloth view. Use the tools to cut, pull or pin the cloth.">
+    <canvas id="view"></canvas>
+    <canvas id="overlay" aria-hidden="true"></canvas>
+  </div>
+
+  <header id="title"><h1>Cloth Simulator</h1><p id="subtitle"></p></header>
+  <div id="legend" hidden><span>0%</span><i></i><span id="legendmax"></span><em>stretch</em></div>
+  <p id="stats" aria-hidden="true"></p>
+  <p id="hint" role="status"></p>
+
+  <div id="tools" role="toolbar" aria-label="Tools" aria-orientation="vertical"></div>
+  <div id="dock">
+    <div id="toolopts"></div>
+    <div id="transport" role="toolbar" aria-label="Simulation"></div>
+  </div>
+  <div id="photobar" hidden>
+    <div class="progress"><i id="photofill"></i></div><span id="phototext"></span>
+    <button type="button" class="btn primary" id="photosave">Save image</button>
+    <button type="button" class="btn" id="photodone">Done</button>
+  </div>
+
+  <aside id="panel" aria-label="Settings"></aside>
+  <div id="loading" role="status"><div class="thread"></div><p id="loadtext">Weaving the cloth</p></div>
+</main>
+
+<dialog id="help">
+  <h2>Controls</h2>
+  <dl>
+    <div><dt>Look around</dt><dd>Right-drag, Alt-drag or two fingers. With Grab, drag the background.</dd></div>
+    <div><dt>Move the view</dt><dd>Middle-drag, or Shift and right-drag</dd></div>
+    <div><dt>Zoom</dt><dd>Scroll or pinch</dd></div>
+    <div><dt>Centre on a spot</dt><dd>Double-click it with Grab</dd></div>
+    <div><dt>Pull nearer or further</dt><dd>Scroll while holding the cloth</dd></div>
+  </dl>
+  <dl class="keys" id="keys"></dl>
+  <form method="dialog"><button class="btn primary">Close</button></form>
+</dialog>
+<dialog id="code">
+  <form method="dialog">
+    <h2>Load a settings code</h2>
+    <textarea id="codetext" rows="5" spellcheck="false" aria-label="Settings code" placeholder="Paste a code here"></textarea>
+    <p id="codeerror" role="alert"></p>
+    <div class="inline"><button class="btn primary" type="button" id="codeload">Load</button><button class="btn" value="cancel">Cancel</button></div>
+  </form>
+</dialog>
+<noscript>This simulation needs JavaScript.</noscript>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

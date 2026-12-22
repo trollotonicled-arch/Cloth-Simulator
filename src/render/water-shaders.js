@@ -1,6 +1,8 @@
 // GLSL for liquids. Particles are splatted into a grid of signed distances (a 3D field laid out as slices in a 2D
 // texture); camera rays and light rays are then marched through that field and refracted at every surface they cross.
 import { COMMON, LIGHTS, ENV_FN, BACKDROP } from './shaders.js';
+import { VESSEL, WALLS_FS as WALLS, KITCHEN_FS as KITCHEN, MIXTURE } from './glass-shaders.js';
+// With MIX defined every drop carries its own colour, and vessels divide the space.
 
 // ---------------------------------------------------------------- field ----
 const GRID = `
@@ -14,18 +16,26 @@ vec2 tileOf(float s) { return vec2(mod(s, uCols), floor(s / uCols)) * uN.xz; }
 `;
 
 // One quad per particle and slice it touches.
-export const SPLAT_VS = GRID + `
+export const WALLS_FS = WALLS(GRID);
+const IFMIX = (code) => `\n#ifdef MIX\n${code}\n#endif\n`;
+export const SPLAT_VS = GRID + IFMIX(VESSEL + 'uniform sampler2D uKS; flat out vec4 vK; flat out float vSide;') + `
 uniform int uK; uniform float uR, uBulk;
 flat out vec3 vG; flat out vec2 vTile; flat out float vY; flat out vec3 vA;
 void main() {
   int i = gl_InstanceID / uK; vec4 P = texelFetch(uPart, ivec2(i & 1023, i >> 10), 0);
   float w = mod(P.w, 16.0), crowd = floor(w), y; vG = (P.xyz - uLo) / uCell; y = ceil(vG.y - uR - 0.5) + float(gl_InstanceID % uK);
   vY = y + 0.5; vTile = tileOf(y); vA = vec3(uBulk * mix(0.86, 1.0, smoothstep(2.0, 7.0, crowd)), fract(w) / 0.99, crowd / 15.0);
+  #ifdef MIX
+  vK = texelFetch(uKS, ivec2(i & 1023, i >> 10), 0); vec3 wn; vSide = 0.0; if (uVes > 0) nearWall(P.xyz, 0.0, wn, vSide);
+  #endif
   if (crowd < 1.5 || vY > vG.y + uR || y < 0.0 || y >= uN.y) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1), q = clamp(mix(floor(vG.xz - uR), ceil(vG.xz + uR), c), vec2(0.0), uN.xz);
   gl_Position = vec4((vTile + q) / uAtlas * 2.0 - 1.0, 0.0, 1.0);
 }`;
 export const SPLAT_FS = `
+#ifdef MIX
+uniform sampler2D uWalls; uniform int uVes; flat in vec4 vK; flat in float vSide; layout(location = 2) out vec4 k;
+#endif
 uniform float uR;
 flat in vec3 vG; flat in vec2 vTile; flat in float vY; flat in vec3 vA;
 layout(location = 0) out vec4 a; layout(location = 1) out vec4 b;
@@ -33,15 +43,25 @@ void main() {
   vec2 c = gl_FragCoord.xy - vTile; vec3 d = vG - vec3(c.x, vY, c.y); float q = 1.0 - dot(d, d) / (uR * uR);
   if (q <= 0.0) discard;
   float w = q * q * q; a = vec4(d, 1.0) * w; b = vec4(vA, 1.0) * w;
+  #ifdef MIX
+  if (uVes > 0 && abs(floor(texelFetch(uWalls, ivec2(gl_FragCoord.xy), 0).y) - vSide) > 0.5) discard;      // the wall is in between
+  k = vK * w;
+  #endif
 }`;
 
 // Distance to the weighted centre of the particles around a cell, minus their radius (Zhu and Bridson).
 // Next to glass and floor all the particles lie on one side; dropping that pull lets the surface run up to the wall.
 export const RESOLVE_FS = GRID + `
-uniform sampler2D uA, uB; uniform float uFar, uR, uFloorY; out vec4 frag;
+uniform sampler2D uA, uB; uniform float uFar, uR, uFloorY; layout(location = 0) out vec4 frag;
+#ifdef MIX
+uniform sampler2D uC, uWalls; uniform int uVes; layout(location = 1) out vec4 fragK;
+#endif
 float level(float d, float dist) { float k = clamp(dist / uR, 0.0, 1.0); return d > 0.0 ? d * k * k : d; }     // d points inward
 void main() {
   vec4 a = texelFetch(uA, ivec2(gl_FragCoord.xy), 0);
+  #ifdef MIX
+  fragK = a.w < 1e-7 ? vec4(0.0) : texelFetch(uC, ivec2(gl_FragCoord.xy), 0) / a.w;
+  #endif
   if (a.w < 1e-4) { frag = vec4(uFar, 0.0, 0.0, 1.0); return; }
   vec3 b = texelFetch(uB, ivec2(gl_FragCoord.xy), 0).xyz / a.w, m = a.xyz / a.w;
   vec2 t = floor(gl_FragCoord.xy / uN.xz), c = gl_FragCoord.xy - t * uN.xz; vec3 g = vec3(c.x, t.x + t.y * uCols + 0.5, c.y), lo = (uTankA.xyz - uLo) / uCell, hi = (uTankB.xyz - uLo) / uCell;
@@ -51,6 +71,9 @@ void main() {
     if (g.y < hi.y) { m.x = level(m.x, g.x - lo.x); m.x = -level(-m.x, hi.x - g.x); m.z = level(m.z, g.z - lo.z); m.z = -level(-m.z, hi.z - g.z); }
   }
   m.y = level(m.y, g.y - base);
+  #ifdef MIX
+  if (uVes > 0) { vec4 wl = texelFetch(uWalls, ivec2(gl_FragCoord.xy), 0); vec3 wn = vec3(wl.z, sqrt(max(1.0 - dot(wl.zw, wl.zw), 0.0)) * (fract(wl.y) > 0.1 ? -1.0 : 1.0), wl.w); float c = dot(m, wn); if (wl.x < uR && c > 0.0) { float k = clamp(wl.x / uR, 0.0, 1.0); m += wn * c * (k * k - 1.0); } }
+  #endif
   float f = length(m) - b.x;
   frag = vec4(min(mix(uFar, f, smoothstep(0.0, 0.02, a.w)), uFar), b.y, b.z, 1.0);
 }`;
@@ -71,6 +94,9 @@ vec3 indoors(vec3 g) {
 
 export const BLUR_FS = GRID + SAMPLE + `
 uniform float uWide; out vec4 frag;
+#ifdef MIX
+uniform sampler2D uWalls; uniform int uVes;
+#endif
 void main() {
   vec4 c = texelFetch(uField, ivec2(gl_FragCoord.xy), 0);
   vec2 t = floor(gl_FragCoord.xy / uN.xz); float s = t.x + t.y * uCols;
@@ -78,7 +104,11 @@ void main() {
   vec3 g = vec3(gl_FragCoord.x - t.x * uN.x, s + 0.5, gl_FragCoord.y - t.y * uN.z); vec4 m = vec4(0.0);
   // eight half-cell taps make a 1-2-1 filter along each axis
   bool in_ = uTankA.w > 0.5 && all(greaterThan(g, uIn0 - 0.01)) && all(lessThan(g, uIn1 + 0.01));
-  for (int i = 0; i < 8; i++) { vec3 q = g + (vec3(i & 1, (i >> 1) & 1, i >> 2) - 0.5) * uWide; if (in_) q = vec3(clamp(q.x, uIn0.x, uIn1.x), max(q.y, uIn0.y), clamp(q.z, uIn0.z, uIn1.z)); q.y = max(q.y, uInF); m += grid3(q); }
+  vec3 wn = vec3(0.0); float wd = 1e3;
+  #ifdef MIX
+  if (uVes > 0) { vec4 wl = texelFetch(uWalls, ivec2(gl_FragCoord.xy), 0); wd = wl.x; wn = vec3(wl.z, sqrt(max(1.0 - dot(wl.zw, wl.zw), 0.0)) * (fract(wl.y) > 0.1 ? -1.0 : 1.0), wl.w); }
+  #endif
+  for (int i = 0; i < 8; i++) { vec3 q = g + (vec3(i & 1, (i >> 1) & 1, i >> 2) - 0.5) * uWide; if (wd < 3.0) q += wn * max(0.9 - wd - dot(q - g, wn), 0.0); if (in_) q = vec3(clamp(q.x, uIn0.x, uIn1.x), max(q.y, uIn0.y), clamp(q.z, uIn0.z, uIn1.z)); q.y = max(q.y, uInF); m += grid3(q); }
   m *= 0.125; frag = mix(c, m, smoothstep(0.4, 0.8, m.z)); frag.y = m.y;      // thin strands would be worn away
 }`;
 
@@ -105,26 +135,38 @@ void main() {
 export const DROP_VS = GRID + `
 uniform mat4 uViewProj; uniform vec3 uEye, uRight, uUp; uniform float uD, uPixel;
 flat out vec3 vC; flat out float vR; out vec3 vW;
+#ifdef MIX
+uniform sampler2D uKS; flat out vec4 vK;
+#endif
 float h1(float n) { return fract(sin(n) * 43758.5453); }
 void main() {
   int i = gl_InstanceID / 4, k = gl_InstanceID % 4; vec4 P = texelFetch(uPart, ivec2(i & 1023, i >> 10), 0);
   float id = floor(P.w / 16.0) * 4.0 + float(k), s = k == 0 ? 0.27 : k == 1 ? 0.18 : k == 2 ? 0.12 : 0.08;
   vR = uD * s * (0.55 + 0.75 * h1(id + 0.7)); vec3 o = k == 0 ? vec3(0.0) : (vec3(h1(id + 1.3), h1(id + 5.1), h1(id + 9.7)) - 0.5) * uD * 2.4;
   vC = P.xyz + o; vC.y = max(vC.y, vR * 0.7); vC -= uEye;
+  #ifdef MIX
+  vK = texelFetch(uKS, ivec2(i & 1023, i >> 10), 0);
+  #endif
   if (mod(P.w, 16.0) >= 2.0 || vR < uPixel * length(vC) * 0.6) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 c = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * vR * 1.12;
   vW = vC + uRight * c.x + uUp * c.y; gl_Position = uViewProj * vec4(vW + uEye, 1.0);
 }`;
 export const DROP_FS = `
-uniform vec3 uRight, uUp; flat in vec3 vC; flat in float vR; in vec3 vW; out vec4 frag;
+uniform vec3 uRight, uUp; flat in vec3 vC; flat in float vR; in vec3 vW; layout(location = 0) out vec4 frag;
+#ifdef MIX
+flat in vec4 vK; layout(location = 1) out vec4 fragK;
+#endif
 void main() {
   vec3 d = normalize(vW); float b = dot(vC, d), h = vR * vR - (dot(vC, vC) - b * b);
   if (h <= 0.0) discard;
   float t = b - sqrt(h); vec3 n = (d * t - vC) / vR; frag = vec4(dot(n, uRight), dot(n, uUp), t, vR);
+  #ifdef MIX
+  fragK = vK;
+  #endif
 }`;
 
 // --------------------------------------------------------------- tracing ----
-const TRACE = GRID + SAMPLE + `
+const TRACE = GRID + SAMPLE + IFMIX(VESSEL + MIXTURE) + `
 uniform float uD, uFloorY, uIor;
 uniform vec3 uAbsorb;
 // The field, continued flush to the glass and the floor.
@@ -132,6 +174,10 @@ vec2 phi(vec3 p) {
   if (uTankA.w > 0.5 && p.y < uTankB.y && p.y > uTankA.y) {
     vec2 o = max(uTankA.xz - p.xz, p.xz - uTankB.xz); float m = max(o.x, o.y); if (m > 0.0 && m < uTankB.w) return vec2(uCell, 0.0);
   }
+  #ifdef MIX
+  // the grid next to a wall belongs to both of its sides: read it a cell further in
+  for (int k = 0; k < NV; k++) { if (k >= uVes) break; vec3 e = p - centreOf(k); float R = uVesD[k].w + uCell; if (dot(e, e) > R * R) continue; vec3 q = intoVessel(k, p); vec4 s = wallOf(k, q); float gap = uCell * 0.8 - s.x; if (gap > 0.0) p += wallNormal(k, q, s.zw) * gap; }
+  #endif
   return grid3(indoors((p - uLo) / uCell)).xy * vec2(uCell, 1.0);
 }
 vec3 slope(vec3 p) {
@@ -179,6 +225,9 @@ float fresnel(float c, float eta) {     // eta = n1 / n2, exact for unpolarised 
 // First pass: what the water does to light on a regular grid of rays.
 export const LIGHTPATH_FS = COMMON + TRACE + `
 in vec2 vUv; layout(location = 0) out vec4 a; layout(location = 1) out vec4 b;
+#ifdef MIX
+layout(location = 2) out vec4 c;
+#endif
 uniform vec3 uKeyDir, uLx, uLy, uSceneC; uniform float uSceneR; uniform vec4 uRect; uniform vec2 uZ;   // light space: centre and half size, near and far
 uniform sampler2D uKeyDepth;
 float behind(vec3 p) { vec3 r = (p - uSceneC) / uSceneR; vec3 q = vec3(dot(r, uLx), dot(r, uLy), -dot(r, uKeyDir)) * 0.5 + 0.5; return q.z - textureLod(uKeyDepth, q.xy, 0.0).r; }
@@ -186,6 +235,9 @@ void main() {
   vec2 q = uRect.xy + (gl_FragCoord.xy - 0.5) / (float(GRIDN) - 1.0) * 2.0 * uRect.zw - uRect.zw;
   vec3 d = -uKeyDir, o = uSceneC + uSceneR * (q.x * uLx + q.y * uLy + uZ.x * d); float t, L = 0.0, sk, F = 0.0; vec3 n;
   a = vec4(o, 0.0); b = vec4(d, 0.0);
+  #ifdef MIX
+  c = vec4(1.0);
+  #endif
   if (!toWater(o, d, 0.0, (uZ.y - uZ.x) * uSceneR, 160, t, n, sk)) return;
   vec3 p = o + d * t; if (behind(p) > 0.004) return;        // already in shadow
   F = fresnel(-dot(d, n), 1.0 / uIor); d = refract(d, n, 1.0 / uIor);
@@ -198,6 +250,9 @@ void main() {
       vec3 x = p + d * u; if (x.y < uFloorY || behind(x) > 0.001) { wet = false; break; }
       f = phi(x).x; if (f > 0.0) { u = refine(p, d, up, u, -1e-4, f); m = -slope(p + d * u); break; }
       up = u; u += s;
+      #ifdef MIX
+      vec4 mx = mixAt(x); c.rgb *= exp(-(mx.rgb + mx.w * 0.6) * 1000.0 * s);
+      #endif
     }
     L += u; if (!wet) break;                                // lands under water: keep the straight path from here
     p += d * u; if (m == vec3(0.0) || m.y < -0.9) break;
@@ -212,10 +267,16 @@ void main() {
 export const CAUSTIC_VS = `
 uniform sampler2D uA, uB, uKeyDepth; uniform vec3 uKeyDir, uLx, uLy, uSceneC; uniform float uSceneR, uFloorY; uniform vec4 uRect, uOut;
 out vec2 vOld; out vec2 vWet; flat out int vSign;
+#ifdef MIX
+uniform sampler2D uC; out vec3 vT;
+#endif
 vec3 light(vec3 p) { vec3 r = (p - uSceneC) / uSceneR; return vec3(dot(r, uLx), dot(r, uLy), -dot(r, uKeyDir)); }
 void main() {
   ivec2 g = ivec2(gl_VertexID % GRIDN, gl_VertexID / GRIDN); vec4 a = texelFetch(uA, g, 0), b = texelFetch(uB, g, 0);
   vOld = uRect.xy + (vec2(g) / float(GRIDN - 1) * 2.0 - 1.0) * uRect.zw; vWet = vec2(a.w, b.w); vSign = gl_InstanceID;
+  #ifdef MIX
+  vT = texelFetch(uC, g, 0).rgb;
+  #endif
   vec2 to = vOld;
   if (gl_InstanceID == 0 && a.w > 0.0) {
     float t = 0.0, tf = b.y < -1e-3 ? max((uFloorY - a.y) / b.y, 0.0) : 6.0;
@@ -226,12 +287,21 @@ void main() {
   gl_Position = vec4((to - uOut.xy) / uOut.zw, 0.0, 1.0);
 }`;
 export const CAUSTIC_FS = `
-in vec2 vOld; in vec2 vWet; flat in int vSign; uniform vec4 uOut; uniform vec3 uAbsorb; uniform float uMapSize; out vec4 frag;
+in vec2 vOld; in vec2 vWet; flat in int vSign;
+#ifdef MIX
+in vec3 vT;
+#endif
+ uniform vec4 uOut; uniform vec3 uAbsorb; uniform float uMapSize; out vec4 frag;
 void main() {
   vec2 px = 2.0 * uOut.zw / uMapSize, dx = dFdx(vOld) / px, dy = dFdy(vOld) / px;
   if (vWet.x < 0.4) discard;
   if (vSign == 1) { frag = vec4(-1.0); return; }
-  frag = vec4(min(abs(dx.x * dy.y - dx.y * dy.x), 14.0) * vWet.x * exp(-uAbsorb * vWet.y), 1.0);
+  #ifdef MIX
+  vec3 T = vT;
+  #else
+  vec3 T = exp(-uAbsorb * vWet.y);
+  #endif
+  frag = vec4(min(abs(dx.x * dy.y - dx.y * dy.x), 14.0) * vWet.x * T, 1.0);
 }`;
 
 // --------------------------------------------------------------- picture ----
@@ -302,13 +372,22 @@ bool sceneNear(vec3 p, vec3 d, float reach, out vec3 c) {
 }
 // Inside the water until something happens. The first skip metres count as water, dents between the particles included.
 // 0 surface, 1 glass, 2 an object, 3 ran out
+#ifdef MIX
+vec3 gT, gGlow;      // light left after the last way through the water, and what the mixture gave back on it
+#endif
 int inside(vec3 o, vec3 d, float jitter, float skip, out float t, out vec3 n, out vec3 c, out float froth) {
   float w0, w1 = 1e9; vec3 m0, m1; n = vec3(0.0); c = vec3(0.0); froth = 0.0;
   if (within(o + d * 1e-3)) tankSpan(o, d, uTankA.xyz, uTankB.xyz, w0, m0, w1, m1);
   float s = uCell * STEP, tp = 0.0; t = s * (0.35 + 0.65 * jitter);
+  #ifdef MIX
+  gT = vec3(1.0); gGlow = vec3(0.0); float tm = 0.0;
+  #endif
   for (int i = 0; i < DEEP; i++) {
     bool wall = t >= w1; if (wall) t = w1 - 2e-4;
     vec3 p = o + d * t; bool low = p.y < uFloorY; if (low) { t = (uFloorY - o.y) / d.y; p = o + d * t; }
+    #ifdef MIX
+    vec4 mx = mixAt(p); vec3 mk = exp(-(mx.rgb + mx.w) * 1000.0 * max(t - tm, 0.0)); gGlow += gT * thick(mx) * (1.0 - mk); gT *= mk; tm = t;
+    #endif
     vec3 q = toScreen(p);
     if (onScreen(q)) {
       float dz = q.z - sceneZ(q.xy);
@@ -395,11 +474,21 @@ void main() {
       if (pane) F = 0.0;                                       // glass against water hardly reflects
       vec3 refl = F > 0.0 ? look(p + n * 0.003, reflect(d, n), true, jit) : vec3(0.0);
       vec3 col = F * refl + (pane ? vec3(0.0) : glint(p, n, -d, 0.02, noise)), X = vec3(1.0 - F);
-      bool need = uMurk > 0.0 || foam > 0.02; vec3 E = need ? irradiance(p, n, 0.35, noise) / PI : uAvgIrr / PI;
+      #ifdef MIX
+      bool need = true;
+      #else
+      bool need = uMurk > 0.0 || foam > 0.02;
+      #endif
+      vec3 E = need ? irradiance(p, n, 0.35, noise) / PI : uAvgIrr / PI;
       vec3 r = refract(d, n, 1.0 / uIor), q = p; float froth = 0.0; bool done = false;
       for (int k = 0; k < BOUNCES && !done; k++) {
         float t, fr; vec3 m, c; int what = inside(q, r, jit, k == 0 && veil ? uD * 2.2 : 0.0, t, m, c, fr); froth += fr;
-        vec3 A = exp(-(uAbsorb + uMurk) * t); col += X * uScatter * E * (1.0 - exp(-uMurk * t)); X *= A; q += r * t;
+        #ifdef MIX
+        col += X * gGlow * E; X *= gT;
+        #else
+        vec3 A = exp(-(uAbsorb + uMurk) * t); col += X * uScatter * E * (1.0 - exp(-uMurk * t)); X *= A;
+        #endif
+        q += r * t;
         if (what == 2) { col += X * c; done = true; break; }
         if (what == 3) { col += X * uFloorLit; done = true; break; }
         if (what == 0 && sceneNear(q, r, uD * 1.4, c)) { col += X * c; done = true; break; }   // water lying on something: no air in between
@@ -437,3 +526,6 @@ void main() {
   #endif
   if (hit > 0.0) { vec4 c = uViewProj * vec4(o + d * hit, 1.0); gl_FragDepth = clamp(c.z / c.w * 0.5 + 0.5, 0.0, 1.0); } else gl_FragDepth = z;
 }`;
+
+export const KITCHEN_FS = KITCHEN(TRACE);
+export { BLOB_VS, BLOB_FS } from './glass-shaders.js';

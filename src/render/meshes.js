@@ -1,6 +1,8 @@
 // Render meshes for collider primitives. Shapes are drawn a hair smaller than the solver
 // sees them, which hides the contact gap.
+import { utensilMesh } from '../food/utensils.js';
 import { bakeSDF, meshSDF } from '../sim/sdf.js';
+import { latheMesh } from '../food/vessels.js';
 
 function grid(nu, nv, f) {
   const pos = [], nrm = [], idx = [];
@@ -48,6 +50,8 @@ export function meshFor(c) {
     p.push([0, -H, 0, -1]);
     return lathe(p, 96);
   }
+  if (c.type === 6) return latheMesh(c.vessel, 96);
+  if (c.type === 8) return utensilMesh(c.shape);
   return meshSDF(bakeSDF(c.sdf, c.scale));
 }
 

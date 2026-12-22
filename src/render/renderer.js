@@ -5,11 +5,13 @@ import { Post } from './post.js';
 import { meshFor } from './meshes.js';
 import { Water, liquidLook } from './water.js';
 import { BodyView } from './body.js';
+import { FoodView } from './food.js';
 import { envById, envUniforms, keyDirection, DomeSampler } from './env.js';
 import { add, sub, scale, dot, cross, normalize, mul, perspective, lookAt, orthoLight, basis, fromTRS, hexToLinear } from '../math.js';
 
 const TEXW = 1024;
-const KINDS = { porcelain: 0, marble: 1, plaster: 2, brass: 3, steel: 4, walnut: 5, lacquer: 6, linen: 7 };
+const KINDS = { porcelain: 0, marble: 1, plaster: 2, brass: 3, steel: 4, walnut: 5, lacquer: 6, linen: 7, enamel: 8, board: 9 };
+const parked = (s) => s.pos[1] < -5;      // a tool that is put away waits far below the floor
 
 export const QUALITY = {
   low: { dome: 8, tile: 256, domePcf: 3, key: 1024, block: 6, pcf: 8, tess: 1, msaa: 2, update: 2, mirror: 0.35 },
@@ -31,7 +33,7 @@ export class Renderer {
     this.programs = new Map();
     this.textiles = new Textiles(gl, this.aniso);
     this.post = new Post(gl);
-    this.water = new Water(this); this.body = new BodyView(this);
+    this.water = new Water(this); this.body = new BodyView(this); this.food = new FoodView(this);
     this.solids = []; this.meshCache = new Map();
     this.nv = this.nt = this.nb = 0; this.hand = 1;
     this.center = [0, 0.8, 0]; this.radius = 1.8;
@@ -61,7 +63,7 @@ export class Renderer {
     this.pSky = this.prog('sky', S.SKY_VS, S.SKY_FS);
     this.pDepth = this.prog('cloth depth', S.CLOTH_DEPTH_VS, S.DEPTH_FS);
     this.pSolidDepth = this.prog('solid depth', S.SOLID_DEPTH_VS, S.DEPTH_FS);
-    this.water.setQuality(q, D); this.body.setQuality(D);
+    this.water.setQuality(q, D); this.body.setQuality(D); this.food.setQuality(D);
     for (const t of [this.keyTex, this.domeTex]) if (t) gl.deleteTexture(t);
     for (const f of [this.keyFbo, this.domeFbo]) if (f) gl.deleteFramebuffer(f);
     const depth = (n) => texture(gl, { w: n, h: n, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, min: gl.NEAREST, mag: gl.NEAREST });
@@ -208,6 +210,7 @@ export class Renderer {
   }
   setLiquid(o) { this.water.look = liquidLook(o, hexToLinear); this.samples = 0; }
   setWater(m) { this.water.setParticles(m); this.samples = 0; }
+  setFood(m) { this.food.set(m); this.samples = 0; }
   setPrintImage(img) { this.textiles.setImage(img); }
 
   // --------------------------------------------------------------- content
@@ -249,16 +252,16 @@ export class Renderer {
   }
 
   setFrame(P, N, T, nv, box, spacing = 0.012) {
-    this.cpuP = P; this.gap = Math.min(Math.max(spacing * 0.45, 0.004), 0.012);
+    this.cpuP = P; this.gap = this.kitchen && !nv ? 0.0003 : Math.min(Math.max(spacing * 0.45, 0.004), 0.012);
     this.upload(this.tPos, P, nv); this.upload(this.tNrm, N, nv); this.upload(this.tTan, T, nv);
     this.nv = nv; this.box = box;
     this.samples = 0;
   }
 
   setSolids(list) {
-    const gl = this.gl, keep = new Set();
+    const gl = this.gl, keep = new Set(); this.kitchen = list.some((c) => c.type === 6 || c.kitchen);
     this.solids = list.map((c) => {
-      const key = JSON.stringify([c.type, c.dims, c.sdf, c.scale]); keep.add(key);
+      const key = JSON.stringify([c.type, c.dims, c.sdf, c.scale, c.vessel, c.shape]); keep.add(key);
       if (!this.meshCache.has(key)) {
         const m = meshFor(c), vao = gl.createVertexArray(), bufs = [];
         const buf = (target, data) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); bufs.push(b); };
@@ -280,11 +283,12 @@ export class Renderer {
     const b = this.box, wb = this.water.body, lo = b ? b.slice(0, 3) : [1e9, 1e9, 1e9], hi = b ? b.slice(3, 6) : [-1e9, -1e9, -1e9];
     if (wb) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], wb[0][a]); hi[a] = Math.max(hi[a], wb[1][a]); }
     if (this.body.on) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], this.body.box[a]); hi[a] = Math.max(hi[a], this.body.box[a + 3]); }
-    for (const s of this.solids) { const r = Math.min(s.mesh.r, 1.3); for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], s.pos[a] - r); hi[a] = Math.max(hi[a], s.pos[a] + r); } }
+    if (this.food.box) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], this.food.box[a]); hi[a] = Math.max(hi[a], this.food.box[a + 3]); }
+    for (const s of this.solids) { if (parked(s)) continue; const r = Math.min(s.mesh.r, 1.3); for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], s.pos[a] - r); hi[a] = Math.max(hi[a], s.pos[a] + r); } }
     for (let a = 0; a < 3; a++) { lo[a] = Math.max(lo[a], a === 1 ? -0.05 : -2.6); hi[a] = Math.min(hi[a], a === 1 ? 3.6 : 2.6); if (hi[a] < lo[a]) hi[a] = lo[a] + 0.1; }
-    const q = 0.1, c = lo.map((v, a) => Math.round((v + hi[a]) / 2 / q) * q);
+    const q = this.kitchen ? 0.04 : 0.1, c = lo.map((v, a) => Math.round((v + hi[a]) / 2 / q) * q);
     let r = 0; for (let a = 0; a < 3; a++) r += ((hi[a] - lo[a]) / 2) ** 2;
-    r = Math.ceil((Math.sqrt(r) + 0.12) / 0.2) * 0.2;
+    r = Math.sqrt(r); r = this.kitchen && r < 0.7 ? Math.ceil((r + 0.02) / 0.06) * 0.06 : Math.ceil((r + 0.12) / 0.2) * 0.2;
     if (r !== this.radius || c.some((v, i) => v !== this.center[i])) { this.radius = r; this.center = c; this.domeAll = true; }
   }
 
@@ -295,11 +299,14 @@ export class Renderer {
     this.pDepth.finish(); gl.useProgram(this.pDepth.p); setUniforms(gl, this.pDepth, { uViewProj: vp, uPos: 0, uOpacity: op, uSeed: seed });
     bind(gl, 0, gl.TEXTURE_2D, this.tPos);
     if (this.nt) { gl.bindVertexArray(this.vDepth); gl.drawElements(gl.TRIANGLES, this.nt * 3, gl.UNSIGNED_INT, 0); }
+    this.pSolidDepth.finish();
     if (this.solids.length) {
-      this.pSolidDepth.finish(); gl.useProgram(this.pSolidDepth.p); setUniforms(gl, this.pSolidDepth, { uViewProj: vp, uOpacity: 1 });
-      for (const s of this.solids) { if (s.mat === 'glass') continue; gl.uniformMatrix4fv(this.pSolidDepth.u.uModel.loc, false, s.model); gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0); }
+      gl.useProgram(this.pSolidDepth.p); setUniforms(gl, this.pSolidDepth, { uViewProj: vp, uOpacity: 1 });
+      for (const s of this.solids) { if (s.mat === 'glass' || parked(s)) continue; gl.uniformMatrix4fv(this.pSolidDepth.u.uModel.loc, false, s.model); gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0); }
     }
-    this.body.depth(vp);
+    this.body.depth(vp); this.food.depth(vp); this.water.depth(vp, seed);
+    // glass keeps a little of the light back
+    if (this.water.clear) { gl.useProgram(this.pSolidDepth.p); setUniforms(gl, this.pSolidDepth, { uViewProj: vp, uOpacity: 0.13, uSeed: seed }); for (const s of this.solids) if (s.type === 6 && s.mat === 'glass' && !parked(s)) { gl.uniformMatrix4fv(this.pSolidDepth.u.uModel.loc, false, s.model); gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0); } }
   }
 
   shadows(kd, seed) {
@@ -365,12 +372,12 @@ export class Renderer {
     if (this.solids.length) {
       gl.disable(gl.CULL_FACE); gl.useProgram(this.pSolid.p); setUniforms(gl, this.pSolid, u);
       for (const s of this.solids) {
-        if (s.mat === 'glass') continue;
+        if (s.mat === 'glass' || parked(s)) continue;
         setUniforms(gl, this.pSolid, { uModel: s.model, uPush: this.pushSolid(proj, eye, s), uKind: KINDS[s.mat] ?? 0, uTintC: s.tint || [0.30, 0.022, 0.018] });
         gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0);
       }
     }
-    this.body.draw(vp, eye, common, mirror);
+    this.body.draw(vp, eye, common, mirror); this.food.draw(vp, eye, common, mirror); if (this.food.on) this.bindAll(mirror);
   }
 
   // layer: see uLayer. Water is drawn between the cloth behind it and the see-through cloth in front.
@@ -445,7 +452,8 @@ export class Renderer {
     if (this.box) box(this.box.slice(0, 3), this.box.slice(3, 6));
     if (this.water.body) box(...this.water.body);
     if (this.body.on) box(this.body.box.slice(0, 3), this.body.box.slice(3, 6));
-    for (const s of this.solids) d = Math.min(d, Math.max(0, Math.hypot(s.pos[0] - eye[0], s.pos[1] - eye[1], s.pos[2] - eye[2]) - s.mesh.r));
+    if (this.food.box) box(this.food.box.slice(0, 3), this.food.box.slice(3, 6));
+    for (const s of this.solids) if (!parked(s)) d = Math.min(d, Math.max(0, Math.hypot(s.pos[0] - eye[0], s.pos[1] - eye[1], s.pos[2] - eye[2]) - s.mesh.r));
     for (const a of [-1, 1]) for (const b of [-1, 1]) { const v = x[1] * a * t * aspect + y[1] * b * t - z[1]; if (v < 0) d = Math.min(d, eye[1] / -v); }
     return Math.max(0.02, d * 0.6);
   }
@@ -453,7 +461,7 @@ export class Renderer {
   // Clip-space offset that makes a surface at distance `dist` compare as `metres` further away.
   push(proj, dist, metres) { return proj[14] * (1 / (1 + metres / dist) - 1); }
   // Coarse cloth cuts corners across round edges, so the margin grows with the mesh spacing, but never beyond the object itself.
-  margin(s) { const d = s.dims, thin = s.type === 5 ? 1 : s.type === 1 ? Math.min(d[0], d[1], d[2]) : s.type === 3 ? d[1] : s.type === 4 ? Math.min(d[0], d[1]) : d[0]; return Math.min(this.gap, thin * 0.6); }
+  margin(s) { if (s.type === 6 || s.type === 8) return Math.min(this.gap, 0.0004); const d = s.dims, thin = s.type === 5 ? 1 : s.type === 1 ? Math.min(d[0], d[1], d[2]) : s.type === 3 ? d[1] : s.type === 4 ? Math.min(d[0], d[1]) : d[0]; return Math.min(this.gap, thin * 0.6); }
   pushSolid(proj, eye, s) { return this.push(proj, Math.max(0.12, Math.hypot(s.pos[0] - eye[0], s.pos[1] - eye[1], s.pos[2] - eye[2]) - Math.min(s.mesh.r, 1.2) * 0.5), this.margin(s)); }
   pushFloor(proj, eye) { return this.push(proj, Math.max(Math.abs(eye[1]), 0.02), this.gap); }
 
@@ -471,11 +479,11 @@ export class Renderer {
   // cam: { eye, at, fov, focus, aperture } ; o: look options
   render(cam, o) {
     const gl = this.gl, W = this.vw, H = this.vh;
-    if (!(this.nt || this.water.on || this.body.on) || !this.fabric || !this.env) return;
+    if (!(this.nt || this.water.on || this.body.on || this.food.on || this.kitchen) || !this.fabric || !this.env) return;
     for (const p of [this.pCloth, this.pRim, this.pFray, this.pSolid, this.pFloor, this.pSky]) p.finish();
     if (this.solids.some((s) => s.mat === 'glass')) this.water.look ||= liquidLook({ waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1 }, hexToLinear);
     this.frame++;
-    this.fitBounds();
+    this.water.setVessels(this.solids); this.fitBounds();
     const photo = o.photo ? 1 : 0;
     if (photo && this.samples >= o.photoSamples) return this.present(cam, o, this.post.a0.t, true);
 
@@ -501,7 +509,7 @@ export class Renderer {
     const F = this.env.floor, common = {
       ...this.domeU, uKeyDir: kd, uKeyCol: this.keyCol, uKeyTan: this.keyTan, uKeyMat: this.keyMat, uSceneR: this.radius, uSceneC: this.center,
       uKeyShadow: 7, uKeyDepth: 8, uDomeShadow: 9, uDomeDepth: 12, uEnv: 10, uEnvLods: this.cubeLods, uDomeTiles: this.tiles, uDomeTexel: 1 / this.q.tile, uAvgIrr: this.avgIrr,
-      uCaustic: 13, ...(wet ? this.water.shadeUniforms() : { uCauOn: 0 }), uSeed: seed, uPhoto: photo, uView: o.view || 0, uStrainMax: o.strainMax || 0.12,
+      uCaustic: 13, ...(wet ? this.water.shadeUniforms() : { uCauOn: 0 }), uFloorLit: this.back.uSkyShow ? this.avgIrr.map((v, k) => (v * F.color[k]) / Math.PI) : this.back.uBackLow, uSeed: seed, uPhoto: photo, uView: o.view || 0, uStrainMax: o.strainMax || 0.12,
     };
 
     const reflect = o.reflections && F.reflect > 0 && o.floor;

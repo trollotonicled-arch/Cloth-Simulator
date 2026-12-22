@@ -29,6 +29,15 @@ static int32_t FNN[MAXF + 16], FNB[MAXF * NBMAX] A16;
 static int32_t FHS[FHASHN + 4], FCELL[MAXF + 16], FORD[MAXF + 16];
 static int nF;
 
+// What each particle is made of. Colours mix as pigments do: absorption and scattering add up, reflectance does not.
+static vec4 FK[MAXF + 16] A16;   // absorption r g b and scattering, per millimetre
+static vec4 FM[MAXF + 16] A16;   // ln of the viscosity (Pa s), density relative to water, froth 0..1 or -1 for oil, temperature
+static float PAINT[8][8];        // composition of what the emitters (0..3), fills (4) and spills (5) bring in
+static int paint = 4;
+static uint8_t FVE[MAXF + 16];   // 1 + the vessel whose wall is close by
+static float VGI[MAXVES][64];    // inner radius of a vessel over its height, 0 where it is closed
+static float PST[MAXPC][4];      // colour of the liquid that a piece has been in, 0 while it is dry
+
 static int32_t FCp[MAXFC];       // particle, bit 30 set: on the back of the triangle
 static int32_t FTT[MAXT], FTS[MAXT + 1];   // triangles with contacts, and where each one's contacts start
 static int nFTT, nFC;
@@ -42,7 +51,7 @@ static int wetCloth;             // 1: some vertex is wet, 2: water rests on the
 enum {
   WP_SPACING = 0, WP_VISC, WP_COHESION, WP_WEIGHT, WP_SEEP, WP_ABSORB, WP_DRY, WP_GRIP, WP_PUSHX, WP_PUSHZ,
   WP_BUDGET, WP_FLOORLIFE, WP_REACH, WP_PUMP, WP_SOAK, WP_FOAM, WP_WALLGRIP, WP_CLING,
-  WP_KEEPX, WP_KEEPZ, WP_KEEPR, WP_COUNT = 32      // KEEP: a round vessel inside the tank that the pump fills and must not drain
+  WP_KEEPX, WP_KEEPZ, WP_KEEPR, WP_MIX, WP_BLEND, WP_COUNT = 32      // KEEP: a round vessel inside the tank that the pump fills and must not drain
 };
 static float WP[WP_COUNT];
 static float TK[8];              // on, x0, y0, z0, x1, rim, z1, wall thickness
@@ -60,13 +69,18 @@ EXPORT(ptrWP) void *ptrWP(void) { return WP; }
 EXPORT(ptrTK) void *ptrTK(void) { return TK; }
 EXPORT(ptrEMT) void *ptrEMT(void) { return EMT; }
 EXPORT(ptrWT) void *ptrWT(void) { return WT; }
+EXPORT(ptrFK) void *ptrFK(void) { return FK; }
+EXPORT(ptrFM) void *ptrFM(void) { return FM; }
+EXPORT(ptrPAINT) void *ptrPAINT(void) { return PAINT; }
+EXPORT(ptrVGI) void *ptrVGI(void) { return VGI; }
+EXPORT(ptrPST) void *ptrPST(void) { return PST; }
 EXPORT(getNF) int getNF(void) { return nF; }
 EXPORT(getMaxF) int getMaxF(void) { return MAXF; }
 EXPORT(getNFC) int getNFC(void) { return nFC; }
 
 EXPORT(waterReset) void waterReset(void) {
   nF = nFC = nFTT = 0; rndState = 0x9E3779B1u; wetCloth = 0;
-  fD = f_max(WP[WP_SPACING], 0.006f); fH = 1.8f * fD; fIH = 1.0f / fH; fIH2 = fIH * fIH; fRC = 0.5f * fD;
+  fD = f_max(WP[WP_SPACING], 0.0035f); fH = 1.8f * fD; fIH = 1.0f / fH; fIH2 = fIH * fIH; fRC = 0.5f * fD;
   fRho0 = 3.45f;                 // kernel sum of a settled block, so that poured volume is kept
   for (int i = 0; i < MAXV + 16; i++) { WT[i] = WA[i] = WB[i] = 0; GS[i] = 1; WC[i] = 0; }
   for (int e = 0; e < MAXEMIT; e++) EMT[e][9] = EMT[e][11] = 0;
@@ -75,24 +89,58 @@ EXPORT(waterReset) void waterReset(void) {
 
 EXPORT(waterClear) void waterClear(void) { nF = nFC = nFTT = 0; }
 
+static int blocked(float x, float y, float z);
 static int waterAdd(float x, float y, float z, float vx, float vy, float vz) {
   if (nF >= MAXF || nF >= (int)WP[WP_BUDGET]) return 0;
   int i = nF++;
   FP[i].x = x; FP[i].y = y; FP[i].z = z; FP[i].w = 0; FF[i] = 0; FQ[i] = FP[i];
-  FV[i].x = vx; FV[i].y = vy; FV[i].z = vz; FV[i].w = 0; FCI[i] = -1; FSP[i] = 0; FNN[i] = 0; FID[i] = (uint8_t)(rnd() * 255.9f);
+  FV[i].x = vx; FV[i].y = vy; FV[i].z = vz; FV[i].w = 0; FCI[i] = -1; FSP[i] = 0; FNN[i] = 0; FVE[i] = 0; for (int a = 0; a < 4; a++) { (&FK[i].x)[a] = PAINT[paint][a]; (&FM[i].x)[a] = PAINT[paint][4 + a]; } FID[i] = (uint8_t)(rnd() * 255.9f);
   return 1;
 }
 
-static int blocked(float x, float y, float z);
-
 EXPORT(waterFill) int waterFill(float x0, float y0, float z0, float x1, float y1, float z1, float vx, float vy, float vz, int round) {
-  int n0 = nF, nx = (int)((x1 - x0) / fD + 0.5f), ny = (int)((y1 - y0) / fD + 0.5f), nz = (int)((z1 - z0) / fD + 0.5f);
+  paint = 4; int n0 = nF, nx = (int)((x1 - x0) / fD + 0.5f), ny = (int)((y1 - y0) / fD + 0.5f), nz = (int)((z1 - z0) / fD + 0.5f);
   for (int j = 0; j < ny; j++) for (int k = 0; k < nz; k++) for (int i = 0; i < nx; i++) {
     float x = x0 + (i + 0.5f + (rnd() - 0.5f) * 0.12f) * (x1 - x0) / nx, y = y0 + (j + 0.5f + (rnd() - 0.5f) * 0.12f) * (y1 - y0) / ny, z = z0 + (k + 0.5f + (rnd() - 0.5f) * 0.12f) * (z1 - z0) / nz;
     if (round) { float a = (2 * x - x0 - x1) / (x1 - x0), b = (2 * z - z0 - z1) / (z1 - z0); if (a * a + b * b > 1) continue; }
     if (!blocked(x, y, z)) waterAdd(x, y, z, vx, vy, vz);
   }
   return nF - n0;
+}
+
+// Radius of the hollow of a vessel at a height in its own frame.
+static float hollow(int id, float y) {
+  const float *M = VGM[id]; float t = (y - M[4]) / (M[5] - M[4]) * 63.0f; if (t < 0 || t > 63) return 0;
+  int a = (int)t; if (a > 62) a = 62; float f = t - a; return VGI[id][a] * (1 - f) + VGI[id][a + 1] * f;
+}
+// Fills vessel k between two heights (as shares of its depth).
+EXPORT(waterFillVessel) int waterFillVessel(int k, float a, float b) {
+  int id = (int)CO[k][1], n0 = nF; const float *M = VGM[id]; float y0 = M[4] + (M[5] - M[4]) * a, y1 = M[4] + (M[5] - M[4]) * b, R = 0, g = fD * 1.0f; paint = 4;
+  for (int i = 0; i < 64; i++) R = f_max(R, VGI[id][i]);
+  int m = (int)(R / g) + 1; vec3 c = v3(CO[k][5], CO[k][6], CO[k][7]);
+  for (float y = y0 + g * 0.5f; y < y1; y += g) { float r = hollow(id, y) - g * 0.55f; for (int j = -m; j <= m; j++) for (int i = -m; i <= m; i++) {
+    float x = (i + 0.5f + (rnd() - 0.5f) * 0.1f) * g, z = (j + 0.5f + (rnd() - 0.5f) * 0.1f) * g; if (r <= 0 || x * x + z * z > r * r) continue;
+    vec3 p = add3(c, qrot(CO[k] + 8, v3(x, y, z))); if (!blocked(p.x, p.y, p.z)) waterAdd(p.x, p.y, p.z, 0, 0, 0);
+  } }
+  return nF - n0;
+}
+EXPORT(waterSpawn) int waterSpawn(float x, float y, float z, float vx, float vy, float vz) { paint = 5; int r = waterAdd(x, y, z, vx, vy, vz); if (r) { float h = 1.0f / (60 * f_max(PR[PR_SUBSTEPS], 1)); FQ[nF - 1].x = x - vx * h; FQ[nF - 1].y = y - vy * h; FQ[nF - 1].z = z - vz * h; } return r; }
+// Liquid inside vessel k: particles, highest one, and the mean of what they are made of.
+static float VSUM[12];
+EXPORT(ptrVSUM) void *ptrVSUM(void) { return VSUM; }
+EXPORT(vesselHolds) int vesselHolds(int k) {
+  int id = (int)CO[k][1], n = 0; const float *M = VGM[id]; for (int a = 0; a < 12; a++) VSUM[a] = 0; VSUM[8] = -1e9f;
+  for (int i = 0; i < nF; i++) {
+    vec3 l = qrotInv(CO[k] + 8, v3(FP[i].x - CO[k][5], FP[i].y - CO[k][6], FP[i].z - CO[k][7])); if (l.y < M[4] - 0.002f || l.y > M[5] + fD) continue;
+    float r = hollow(id, f_min(l.y, M[5] - 0.0005f)); if (l.x * l.x + l.z * l.z > r * r) continue;
+    n++; for (int a = 0; a < 4; a++) { VSUM[a] += (&FK[i].x)[a]; VSUM[4 + a] += (&FM[i].x)[a]; } if (l.y > VSUM[8]) VSUM[8] = l.y;
+  }
+  for (int a = 0; a < 8; a++) VSUM[a] /= n ? n : 1; return n;
+}
+// Takes the liquid out of vessel k, for a pan of batter that turns into a cake.
+EXPORT(vesselEmpty) void vesselEmpty(int k) {
+  int id = (int)CO[k][1]; const float *M = VGM[id];
+  for (int i = 0; i < nF; i++) { vec3 l = qrotInv(CO[k] + 8, v3(FP[i].x - CO[k][5], FP[i].y - CO[k][6], FP[i].z - CO[k][7])); if (l.y < M[4] - 0.004f || l.y > M[5] + fD) continue; float r = hollow(id, f_min(l.y, M[5] - 0.0005f)); if (l.x * l.x + l.z * l.z <= r * r) FV[i].w = -1; }
 }
 
 INLINE int inTank(float x, float z) { return TK[0] > 0.5f && x > TK[1] && x < TK[4] && z > TK[3] && z < TK[6]; }
@@ -104,7 +152,7 @@ EXPORT(waterKept) int waterKept(void) { int n = 0; for (int i = 0; i < nF; i++) 
 static void emitWater(float dt, float h) {
   for (int e = 0; e < MAXEMIT; e++) {
     float *E = EMT[e];
-    if (E[0] < 0.5f || E[8] <= 0) continue;
+    if (E[0] < 0.5f || E[8] <= 0) continue; paint = e;
     E[9] += E[8] * dt;
     vec3 d = v3(E[4], E[5], E[6]), u = f_abs(d.y) < 0.9f ? v3(0, 1, 0) : v3(1, 0, 0), a = x3(u, d);
     a = mul3(a, 1.0f / (len3(a) + 1e-9f)); vec3 b = x3(d, a);
@@ -159,7 +207,7 @@ static void waterNeighbours(void) {
   FHS[0] = 0;
   nF = n;
 #define PERM(A) do { for (int i = 0; i < n; i++) FT[i] = A[FORD[i]]; for (int i = 0; i < n; i++) A[i] = FT[i]; } while (0)
-  PERM(FP); PERM(FQ); PERM(FV);
+  PERM(FP); PERM(FQ); PERM(FV); if (WP[WP_MIX] > 0.5f) { PERM(FK); PERM(FM); }
 #undef PERM
   for (int i = 0; i < n; i++) FCELL[i] = FSP[FORD[i]];
   for (int i = 0; i < n; i++) { FSP[i] = (uint8_t)FCELL[i]; FX[i] = FF[FORD[i]]; }
@@ -240,7 +288,7 @@ static void waterDensity(float h) {
       R += planeFill(x - TK[1], &g); b.x += g; R += planeFill(TK[4] - x, &g); b.x -= g;
       R += planeFill(z - TK[3], &g); b.z += g; R += planeFill(TK[6] - z, &g); b.z -= g;
       R += planeFill(y - TK[2], &g); b.y += g;
-    } else if (fl && y < fH) { R += planeFill(y, &g); b.y += g; }
+    } else if (fl && y < fH && !(FCI[i] >= 0 && CO[FCI[i]][0] == 6)) { R += planeFill(y, &g); b.y += g; }
     if (FCI[i] >= 0) { vec3 n; float d = colliderDist(i, &n); R += planeFill(d, &g); b = add3(b, mul3(n, g)); }
     if (R > 0) { float f = f_clamp(own / f_max(fRho0 - R, 0.5f), 0, 1); b = mul3(b, f); R *= f; }
     R += own;
@@ -277,7 +325,7 @@ static void waterDensity(float h) {
     if (q > lim2) { q = lim / f_sqrt(q); X *= q; Y *= q; Z *= q; }
     FT[i].x = X; FT[i].y = Y; FT[i].z = Z; FT[i].w = 0;
     int k = FCI[i];
-    if (l > 0 && k >= 0 && CO[k][20] > 0.5f) {       // floating things feel the pressure they displace
+    if (l > 0 && k >= 0 && k < MAXCOL && CO[k][20] > 0.5f) {       // floating things feel the pressure they displace
       vec3 n; float g, d = colliderDist(i, &n); planeFill(d, &g); g *= l * m;
       cImp[k][0] -= n.x * g; cImp[k][1] -= n.y * g; cImp[k][2] -= n.z * g;
     }
@@ -291,6 +339,7 @@ static void waterViscosity(float dt) {
   float vis = WP[WP_VISC], keep = 1.0f - f_min(dt * 0.9f, 1.0f), fk = WP[WP_FOAM] * dt;
   int its = vis > 60 ? 3 : vis > 20 ? 2 : 1;
   float b = vis * dt / its; b = b / (1 + b);
+  int mix = WP[WP_MIX] > 0.5f; if (mix) { float m = -20; for (int i = 0; i < nF; i++) m = f_max(m, FM[i].x); its = m > -0.5f ? 3 : m > -4.0f ? 2 : 1; }
   for (int it = 0; it < its; it++) {
     for (int i = 0; i < nF; i++) {
       v128_t px = vsplat(FP[i].x), py = vsplat(FP[i].y), pz = vsplat(FP[i].z), qx = vsplat(FV[i].x), qy = vsplat(FV[i].y), qz = vsplat(FV[i].z);
@@ -307,13 +356,44 @@ static void waterViscosity(float dt) {
       float W = hsum(sw), iw = W > 1e-6f ? 1.0f / W : 0, calm = 0;
       if (it == 0) {
         float a = f_clamp((hsum(air) * iw / fD - 0.22f) * 1.6f, 0, 1), sp2 = FV[i].x * FV[i].x + FV[i].y * FV[i].y + FV[i].z * FV[i].z;
-        FF[i] = f_min(FF[i] * keep + a * f_min(sp2 * 0.5f, 1) * fk, 1);
+        float froth = mix ? f_max(FM[i].z, 0) : 0.2f; FF[i] = f_min(FF[i] * (mix ? 1.0f - (1.0f - keep) * (1.6f - 1.5f * froth) : keep) + a * f_min(sp2 * 0.5f, 1) * fk * (mix ? 0.15f + 1.4f * froth : 1), 1);
         calm = 0.35f * f_max(0, 1.0f - sp2 * 60.0f);       // still water comes to rest instead of simmering
       }
+      if (mix) { float m = f_exp(FM[i].x) * 1.0e-3f / (fD * fD * FM[i].y) * 6.0f * dt / its; b = m / (1 + m); }      // kinematic viscosity over the spacing squared
       float bi = (b + calm * (1 - b)) * iw;
       FT[i].x = FV[i].x + hsum(sx) * bi; FT[i].y = FV[i].y + hsum(sy) * bi; FT[i].z = FV[i].z + hsum(sz) * bi; FT[i].w = FV[i].w;
     }
     for (int i = 0; i < nF; i++) FV[i] = FT[i];
+  }
+}
+
+// Neighbours trade what they are made of, faster where they slide past each other: a stirred drink evens out, a still
+// one keeps its layers. Every trade is symmetric, so nothing is gained or lost. Light liquids rise through heavy ones.
+static void waterMix(float dt) {
+  v128_t one = vsplat(1), zero = vsplat(0), ih2 = vsplat(fIH2), D0 = vsplat(dt * (0.05f + WP[WP_BLEND])), D1 = vsplat(dt * 0.55f / fD), cap = vsplat(0.5f);
+  float iw = 1.0f / 5.5f, g = PR[PR_GRAVITY] * dt; static vec4 T2[MAXF + 16] A16;
+  for (int i = 0; i < nF; i++) {
+    v128_t px = vsplat(FP[i].x), py = vsplat(FP[i].y), pz = vsplat(FP[i].z), qx = vsplat(FV[i].x), qy = vsplat(FV[i].y), qz = vsplat(FV[i].z), oil = vsplat(FM[i].z < -0.5f ? 1.0f : 0.0f);
+    v128_t k0 = vl(FK + i), m0 = vl(FM + i), dk = zero, dm = zero, rho = zero, sw = zero;
+    const int32_t *L = FNB + i * NBMAX;
+    for (int k = 0, n = FNN[i]; k < n; k += 4) {
+      GATHER(FP, L + k, x, y, z, w); GATHER(FV, L + k, u, v, t, e);
+      v128_t dx = vsub(px, x), dy = vsub(py, y), dz = vsub(pz, z), du = vsub(u, qx), dv = vsub(v, qy), dw = vsub(t, qz);
+      v128_t q = wasm_f32x4_pmax(zero, vsub(one, vmul(vadd(vadd(vmul(dx, dx), vmul(dy, dy)), vmul(dz, dz)), ih2)));
+      v128_t s = wasm_f32x4_sqrt(vadd(vadd(vmul(du, du), vmul(dv, dv)), vmul(dw, dw)));
+      v128_t r = vmul(q, wasm_f32x4_pmin(cap, vadd(D0, vmul(s, D1)))); float R[4] A16, Q_[4] A16; wasm_v128_store(R, r); wasm_v128_store(Q_, q);
+      for (int c = 0; c < 4; c++) { int j = L[k + c]; if (Q_[c] <= 0) continue; float same = (FM[j].z < -0.5f) == (FM[i].z < -0.5f) ? 1.0f : 0.0f; v128_t f = vsplat(R[c] * iw * same); dk = vadd(dk, vmul(vsub(vl(FK + j), k0), f)); dm = vadd(dm, vmul(vsub(vl(FM + j), m0), f)); rho = vadd(rho, vsplat(FM[j].y * Q_[c])); sw = vadd(sw, vsplat(Q_[c])); }
+    }
+    vs(FT + i, vadd(k0, dk)); vs(T2 + i, vadd(m0, dm));
+    float W = wasm_f32x4_extract_lane(sw, 0); (void)oil;
+    if (W > 1.0f) { float mean = wasm_f32x4_extract_lane(rho, 0) / W; FV[i].y += f_clamp((mean - FM[i].y) / FM[i].y, -0.5f, 0.5f) * g * 1.6f; }
+  }
+  for (int i = 0; i < nF; i++) { FK[i] = FT[i]; FM[i] = T2[i]; }
+  if (HEAT[0] > 0.5f) for (int i = 0; i < nF; i++) {
+    float r2 = sqr(FP[i].x - HEAT[4]) + sqr(FP[i].z - HEAT[5]); if (r2 > HEAT[2] * HEAT[2]) continue;
+    if (FP[i].y < HEAT[1]) FM[i].w = f_min(FM[i].w + (HEAT[3] - FM[i].w) * dt * HEAT[6], 101);
+    if (FM[i].w > 96) { if (rnd() < dt * 5) { FV[i].y += 0.35f + 0.5f * rnd(); FV[i].x += (rnd() - 0.5f) * 0.3f; FV[i].z += (rnd() - 0.5f) * 0.3f; FF[i] = f_min(FF[i] + 0.25f, 1); } }
+    else FM[i].w -= dt * 0.02f * (FM[i].w - 20) * (FNN[i] < 24);
   }
 }
 
@@ -323,7 +403,7 @@ static void waterViscosity(float dt) {
 static int blocked(float x, float y, float z) {
   for (int k = 0; k < nCol; k++) {
     const float *c = CO[k]; vec3 n;
-    if (c[25] < 0.5f || c[27] > 0.5f) continue;
+    if (c[25] < 0.5f || c[27] > 0.5f || c[0] == 6) continue;
     if (shapeDist(c, qrotInv(c + 8, v3(x - c[5], y - c[6], z - c[7])), &n) < fRC) return 1;
   }
   return 0;
@@ -333,7 +413,7 @@ static void refreshWaterSolids(float skin) {
   for (int i = 0; i < nF; i++) FCI[i] = -1;
   for (int k = 0; k < nCol; k++) {
     const float *c = CO[k];
-    if (c[25] < 0.5f || c[27] > 1.5f) continue;            // the tank keeps its own glass
+    if (c[25] < 0.5f || c[27] > 1.5f || c[0] == 6) continue;            // the tank keeps its own glass
     float R = cRad[k] + skin, R2 = R * R;
     v128_t cpv = wasm_f32x4_make(cPos[k][0], cPos[k][1], cPos[k][2], 0);
     int sphere = (int)c[0] == 0, base = c[27] > 0.5f;
@@ -350,13 +430,78 @@ static void refreshWaterSolids(float skin) {
   }
 }
 
+// Pieces of food close to the liquid, found through the hash grid, and what the liquid does around each of them.
+static void waterPieces(float dt) {
+  float ih = 1.0f / FCELLSIZE, near = 1.8f * fD, mp = 1000.0f * fD * fD * fD; int mix = WP[WP_MIX] > 0.5f;
+  for (int p = 0; p < nPc; p++) {
+    float *L = PLQ[p]; if (FD[p][PB_ON] < 0.5f) continue;
+    float nWas = L[6], *D = PDR[p]; vec3 back = v3(0, 0, 0);
+    if (nWas > 0) { float f = 1.0f / (nWas * mp * f_max(L[5] * 0.001f, 0.5f)); back = v3(f_clamp(D[0] * f, -0.4f, 0.4f), f_clamp(D[1] * f, -0.4f, 0.4f), f_clamp(D[2] * f, -0.4f, 0.4f)); }
+    D[0] = D[1] = D[2] = 0;
+    int k = MAXCOL + p; vec3 c = v3(cPos[k][0], cPos[k][1], cPos[k][2]); float skin = fRC + 0.004f + (1.2f + len3(v3(cVel[k][0], cVel[k][1], cVel[k][2]))) * dt, R = cRad[k] + f_max(skin, near), R2 = R * R;
+    float top[8], u[3] = {0, 0, 0}, rho = 0, mu = 0, heat = 0, take = f_min(L[9] * dt, 0.5f); vec4 col = {0, 0, 0, 0}; int n = 0; for (int a = 0; a < 8; a++) top[a] = -1e9f;
+    int x0 = (int)f_floor((c.x - R) * ih), x1 = (int)f_floor((c.x + R) * ih), y0 = (int)f_floor((c.y - R) * ih), y1 = (int)f_floor((c.y + R) * ih), z0 = (int)f_floor((c.z - R) * ih), z1 = (int)f_floor((c.z + R) * ih);
+    for (int z = z0; z <= z1; z++) for (int y = y0; y <= y1; y++) {
+      uint32_t k0 = fkey(x0, y, z), k1 = k0 + (uint32_t)(x1 - x0) + 1; int s = FHS[k0], e = FHS[k1 <= FHASHN ? k1 : FHASHN];
+      for (int wrap = k1 > FHASHN; wrap >= 0; wrap--, s = 0, e = FHS[k1 & (FHASHN - 1)]) for (int i = s; i < e; i++) {
+        vec3 r = v3(FP[i].x - c.x, FP[i].y - c.y, FP[i].z - c.z); if (d3(r, r) > R2) continue;
+        vec3 m; float d = pieceDist(p, qrotInv(cRot[k], r), &m);
+        if (d < near) {
+          int a = (r.x > 0) | (r.z > 0) << 1 | (f_abs(r.x) > f_abs(r.z)) << 2; if (FNN[i] >= 16 && r.y + 0.5f * fD > top[a]) top[a] = r.y + 0.5f * fD;
+          n++; u[0] += FV[i].x; u[1] += FV[i].y; u[2] += FV[i].z; if (mix) { rho += FM[i].y; mu += FM[i].x; col.x += FK[i].x; col.y += FK[i].y; col.z += FK[i].z; col.w += FK[i].w; heat += FM[i].w; FM[i].w += (L[10] - FM[i].w) * take; }
+          FV[i].x += back.x; FV[i].y += back.y; FV[i].z += back.z;
+        }
+        if (d > skin) continue; m = qrot(cRot[k], m);
+        if (FCI[i] >= 0) { vec3 o; if (colliderDist(i, &o) <= d) continue; }
+        FCI[i] = k; FCP[i].x = m.x; FCP[i].y = m.y; FCP[i].z = m.z; FCP[i].w = d3(m, r) - d;
+      }
+    }
+    int sect = 0; float lv = 0; for (int a = 0; a < 8; a++) if (top[a] > -1e8f) { sect++; lv += top[a]; }
+    L[6] = n; if (!n) { L[1] = 0; FD[p][PB_WET] = f_max(0, FD[p][PB_WET] - dt * 0.05f); continue; }
+    float in = 1.0f / n; L[2] = u[0] * in; L[3] = u[1] * in; L[4] = u[2] * in; L[5] = 1000.0f * (mix ? rho * in : WP[WP_WEIGHT]); L[7] = mix ? f_exp(mu * in) : 0.001f * (1 + WP[WP_VISC]); L[8] = mix ? heat * in : 20;
+    // a level seen from few sides is a splash, not a pool
+    L[1] = sect ? f_min(sect / 5.0f, 1) * f_min(n / 5.0f, 1) : 0; if (sect) { float l = c.y + lv / sect; L[0] = nWas > 0 && f_abs(l - L[0]) < 0.05f ? L[0] + (l - L[0]) * 0.35f : l; }
+    FD[p][PB_WET] = f_min(1, FD[p][PB_WET] + dt * 4); if (mix) { float f = f_min(dt * 1.2f, 1); PST[p][0] += (col.x * in - PST[p][0]) * f; PST[p][1] += (col.y * in - PST[p][1]) * f; PST[p][2] += (col.z * in - PST[p][2]) * f; PST[p][3] += (col.w * in - PST[p][3]) * f; }
+  }
+}
+
+// Which particles are close enough to a vessel to reach its wall before the next refresh.
+static void refreshVessels(float dt) {
+  for (int i = 0; i < nF; i++) FVE[i] = 0;
+  for (int k = 0; k < nCol; k++) {
+    const float *c = CO[k]; if (c[0] != 6 || c[25] < 0.5f) continue; float R = cRad[k] + 2 * fD; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]);
+    for (int i = 0; i < nF; i++) {
+      vec3 r = v3(FP[i].x - cp.x, FP[i].y - cp.y, FP[i].z - cp.z), n; if (d3(r, r) > R * R) continue;
+      float d = vesselDist((int)c[1], qrotInv(cRot[k], r), &n), sp = f_sqrt(FV[i].x * FV[i].x + FV[i].y * FV[i].y + FV[i].z * FV[i].z), near = 2.0f * fRC + 0.002f + (sp + 0.6f) * 1.4f * dt;
+      if (d > near) continue; if (!FVE[i] || d < fD) FVE[i] = (uint8_t)(k + 1);
+      if (d < fH && !(FCI[i] >= 0)) { n = qrot(cRot[k], n); FCI[i] = k; FCP[i].x = n.x; FCP[i].y = n.y; FCP[i].z = n.z; FCP[i].w = d3(n, r) - d; }
+    }
+  }
+}
+
+// Walls of glasses and bowls are only millimetres thick, so they are tested against the real shape in every substep.
+static void vesselSolve(float dt) {
+  float rc = fRC, grip = f_min(WP[WP_WALLGRIP], 1.0f);
+  for (int i = 0; i < nF; i++) {
+    if (!FVE[i]) continue; int k = FVE[i] - 1, id = (int)CO[k][1]; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), l = qrotInv(cRot[k], v3(FP[i].x - cp.x, FP[i].y - cp.y, FP[i].z - cp.z)), n;
+    float d = vesselDist(id, l, &n); if (d >= rc) continue;
+    if (d < 0.2f * rc) {      // deep: make sure that it leaves on the side it came from
+      vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)), n0; float d0 = vesselDist(id, l0, &n0); if (d3(n, n0) < 0) { l = l0; n = n0; d = d0; }
+    }
+    l = add3(l, mul3(n, rc - d)); vec3 w = qrot(cRot[k], l), nw = qrot(cRot[k], n), sv = x3(v3(cAng[k][0], cAng[k][1], cAng[k][2]), w);
+    vec3 p = add3(cp, w), t = v3(p.x - FQ[i].x - (sv.x + cVel[k][0]) * dt, p.y - FQ[i].y - (sv.y + cVel[k][1]) * dt, p.z - FQ[i].z - (sv.z + cVel[k][2]) * dt); t = sub3(t, mul3(nw, d3(t, nw)));
+    float g = 0.012f + grip * 0.25f; if (WP[WP_MIX] > 0.5f) g += f_min(f_exp(FM[i].x) * 0.06f, 0.35f);
+    FP[i].x = p.x - t.x * g; FP[i].y = p.y - t.y * g; FP[i].z = p.z - t.z * g;
+  }
+}
+
 static void waterSolids(float dt) {
   int tank = TK[0] > 0.5f, fl = PR[PR_FLOOR] > 0.5f;
   float rc = fRC, x0 = TK[1] + rc, y0 = TK[2] + rc, z0 = TK[3] + rc, x1 = TK[4] - rc, z1 = TK[6] - rc, rim = TK[5], th = TK[7];
   float m = 1000.0f * fD * fD * fD * WP[WP_WEIGHT], grip = f_min(WP[WP_WALLGRIP], 1.0f), slip = 1.0f - grip * 0.25f;
   for (int i = 0; i < nF; i++) {
     int k = FCI[i];
-    if (k >= 0) {
+    if (k >= 0 && CO[k][0] != 6) {
       vec3 n; float d = colliderDist(i, &n) - rc;
       if (d > 0 && d < rc * 0.9f) { float c = f_min(WP[WP_CLING] * 50.0f * dt * dt, d * 0.2f); FP[i].x -= n.x * c; FP[i].y -= n.y * c; FP[i].z -= n.z * c; }
       if (d < 0) {
@@ -367,7 +512,7 @@ static void waterSolids(float dt) {
         t = sub3(t, mul3(n, d3(t, n)));
         float g = grip * 0.25f + 0.01f;
         FP[i].x -= t.x * g; FP[i].y -= t.y * g; FP[i].z -= t.z * g;
-        if (CO[k][20] > 0.5f) for (int a = 0; a < 3; a++) cImp[k][a] += (a == 0 ? n.x * d + t.x * g : a == 1 ? n.y * d + t.y * g : n.z * d + t.z * g) * m;
+        if (CO[k][20] > 0.5f && k < MAXCOL) for (int a = 0; a < 3; a++) cImp[k][a] += (a == 0 ? n.x * d + t.x * g : a == 1 ? n.y * d + t.y * g : n.z * d + t.z * g) * m;
       }
     }
     float floorY = fl ? rc : -1e9f;
@@ -622,8 +767,8 @@ EXPORT(waterRelax) void waterRelax(int n) {
     for (int a = 0; a < 4; a++) cRot[k][a] = CO[k][8 + a];
   }
   for (int i = 0; i < n; i++) {
-    if (i % 5 == 0) { waterNeighbours(); refreshWaterSolids(2.0f * fD); }
-    waterDensity(0); waterSolids(0.002f);
+    if (i % 5 == 0) { waterNeighbours(); refreshWaterSolids(2.0f * fD); refreshVessels(0.004f); }
+    waterDensity(0); waterSolids(0.002f); vesselSolve(0.002f);
     for (int q = 0; q < nF; q++) FQ[q] = FP[q];
   }
   for (int k = 0; k < nCol; k++) for (int a = 0; a < 3; a++) cImp[k][a] = 0;
@@ -638,6 +783,16 @@ static void waterPredict(float h) {
     vs(FV + i, v); vs(FQ + i, p);
     vs(FP + i, vadd(p, vmul(wasm_f32x4_replace_lane(v, 3, 0.0f), dt)));
   }
+  if (BLD[0] > 0.5f && (int)BLD[1] < nCol) {
+    // the blades drag liquid round, throw it outwards and lift it along the wall; it falls back down the middle
+    int k = (int)BLD[1]; const float *q = cRot[k]; vec3 c = v3(cPos[k][0], cPos[k][1], cPos[k][2]); float R = BLD[3], f = f_min(BLD[5] * h, 0.6f), lim = 0.75f * fD / h;
+    for (int i = 0; i < nF; i++) {
+      vec3 l = v3(FP[i].x - c.x, FP[i].y - c.y, FP[i].z - c.z); if (d3(l, l) > 0.02f) continue; l = qrotInv(q, l);
+      float r = f_sqrt(l.x * l.x + l.z * l.z); if (r > R || f_abs(l.y - BLD[2]) > BLD[6]) continue; float ir = 1.0f / (r + 1e-5f), s = f_min(f_abs(BLD[4]) * r * 0.75f, lim) * (BLD[4] < 0 ? -1 : 1), out = f_min(f_abs(BLD[4]) * 0.004f, 1.1f) * r / R;
+      vec3 v = qrot(q, v3(-l.z * ir * s + l.x * ir * out, out * 0.55f, l.x * ir * s + l.z * ir * out));
+      float dx = (v.x - FV[i].x) * f, dy = (v.y - FV[i].y) * f, dz = (v.z - FV[i].z) * f; FV[i].x += dx; FV[i].y += dy; FV[i].z += dz; FP[i].x += dx * h; FP[i].y += dy * h; FP[i].z += dz * h;
+    }
+  }
 }
 
 static void waterRefresh(float h, int every) {
@@ -646,10 +801,12 @@ static void waterRefresh(float h, int every) {
   for (int i = 0; i < nF; i++) {
     float x = FP[i].x, y = FP[i].y, z = FP[i].z;
     if (!(f_abs(x) < reach && f_abs(z) < reach && y > -0.3f && y < 6.0f)) { FV[i].w = -1; continue; }
-    if (y < fD * 1.6f && !inTank(x, z)) { FV[i].w += dt * (0.6f + 0.8f * rnd()); if (FV[i].w > life) FV[i].w = -1; }
+    if (y < fD * 1.6f && !inTank(x, z) && !FVE[i]) { FV[i].w += dt * (0.6f + 0.8f * rnd()); if (FV[i].w > life) FV[i].w = -1; }
   }
   waterNeighbours();
   refreshWaterSolids(fRC + 0.02f + 2.5f * dt);
+  if (nPc) waterPieces(dt);
+  refreshVessels(dt);
   refreshWaterCloth(dt);
 }
 

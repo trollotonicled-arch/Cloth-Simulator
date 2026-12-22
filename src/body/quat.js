@@ -22,3 +22,5 @@ export const vlen = (a) => Math.hypot(a[0], a[1], a[2]);
 export const vunit = (a) => vmul(a, 1 / (vlen(a) || 1));
 export const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 export const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+// Turn by `a` around a unit axis.
+export const axis = (x, y, z, a) => { const s = Math.sin(a / 2); return [x * s, y * s, z * s, Math.cos(a / 2)]; };

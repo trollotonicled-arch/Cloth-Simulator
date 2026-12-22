@@ -3,6 +3,9 @@ import { WASM_BASE64 } from './cloth-wasm.js';
 import { sceneById } from './scenes.js';
 import { bakeSDF } from './sdf.js';
 import { BodyLink } from '../body/link.js';
+import { Kitchen } from '../food/kitchen.js';
+import { shapeOf } from '../food/vessels.js';
+import { liquidById, paintOf } from '../food/liquids.js';
 
 // Mirrors the PR_* enum in cloth.c.
 const PR = ['gravity', 'substeps', 'density', 'kWarp', 'kWeft', 'kShear', 'kBend', 'damp', 'bendDamp', 'windX', 'windY', 'windZ',
@@ -11,7 +14,7 @@ const PR = ['gravity', 'substeps', 'density', 'kWarp', 'kWeft', 'kShear', 'kBend
   'blowDZ', 'blowSpeed', 'stretchDamp', 'taut'];
 const PI_ = Object.fromEntries(PR.map((k, i) => [k, i]));
 // Mirrors the WP_* enum in water.c.
-const WP = ['spacing', 'viscosity', 'tension', 'waterWeight', 'seep', 'absorb', 'dryTime', 'clothDrag', 'pushX', 'pushZ', 'budget', 'floorLife', 'reach', 'pump', 'soak', 'foamRate', 'wallDrag', 'cling', 'keepX', 'keepZ', 'keepR'];
+const WP = ['spacing', 'viscosity', 'tension', 'waterWeight', 'seep', 'absorb', 'dryTime', 'clothDrag', 'pushX', 'pushZ', 'budget', 'floorLife', 'reach', 'pump', 'soak', 'foamRate', 'wallDrag', 'cling', 'keepX', 'keepZ', 'keepR', 'mix', 'blend'];
 const WI = Object.fromEntries(WP.map((k, i) => [k, i]));
 const EMITTERS = 4, POUR = 3;       // the last emitter belongs to the pour tool
 
@@ -67,6 +70,7 @@ export class ClothSim {
     this.SDF = f(x.ptrSDF(), x.getMaxSDF());
     this.maxF = x.getMaxF();
     this.FP = f(x.ptrFP(), this.maxF * 4); this.FV = f(x.ptrFV(), this.maxF * 4); this.FO = f(x.ptrFO(), this.maxF * 4);
+    this.fluid = { FK: f(x.ptrFK(), this.maxF * 4), FM: f(x.ptrFM(), this.maxF * 4) };
     this.WP = f(x.ptrWP(), 32); this.TK = f(x.ptrTK(), 8); this.EM = f(x.ptrEMT(), EMITTERS * 12); this.WT = f(x.ptrWT(), nv);
     const ns = x.getMaxSkin() * 4; this.SK0 = f(x.ptrSK0(), ns); this.SK1 = f(x.ptrSK1(), ns); this.SKN = f(x.ptrSKN(), ns); this.HIT = f(x.ptrHIT(), MAXCOL * 8);
     this.maxV = nv; this.maxT = nt;
@@ -77,6 +81,7 @@ export class ClothSim {
     this.topo = 0;
     this.time = 0;
     this.sdfCache = new Map();
+    this.WI = WI; this.scenePaint = paintOf(liquidById('water')); this.kitchen = new Kitchen(this);
   }
 
   // ------------------------------------------------------------- parameters
@@ -114,7 +119,8 @@ export class ClothSim {
     W('spacing', w.d); W('budget', w.budget); W('reach', w.reach || 1.9); W('pump', w.pump ? 1 : 0); W('pushX', 0); W('pushZ', 0);
     this.TK.fill(0); this.EM.fill(0);
     if (w.tank) { const { min, max, wall = 0.01 } = w.tank; this.TK.set([1, ...min, ...max, wall]); }
-    this.x.waterReset();
+    for (let k = 0; k < 8; k++) this.kitchen.paint(k, this.scenePaint);
+    W('mix', w.mix ? 1 : 0); W('blend', 0); this.x.waterReset();
     W('keepX', w.keep?.x || 0); W('keepZ', w.keep?.z || 0); W('keepR', w.keep?.r || 0);
     for (const { min, max, vel = [0, 0, 0], fixed, round } of w.fill || []) {
       const top = fixed ? max[1] : Math.min(min[1] + (max[1] - min[1]) * this.p.waterLevel, w.tank && !w.keep ? w.tank.max[1] - w.d : 9);
@@ -136,8 +142,13 @@ export class ClothSim {
     const a = this.p.waves + (w.waves || 0), T = this.p.wavePeriod;
     this.WP[WI.pushX] = a ? a * Math.sin((2 * Math.PI * t) / T) : 0; this.WP[WI.pushZ] = a ? a * 0.35 * Math.sin((2 * Math.PI * t) / (T * 1.37)) : 0;
   }
+  // From here on every drop has its own colour and thickness. Until now all of them were the liquid of the scene.
+  startMix() {
+    if (this.WP[WI.mix]) return; this.WP[WI.mix] = 1; const { FK, FM } = this.fluid, s = this.scenePaint;
+    for (let i = 0, n = this.x.getNF() * 4; i < n; i += 4) { FK.set(s.slice(0, 4), i); FM.set(s.slice(4), i); }
+  }
   pour(q) {
-    const o = POUR * 12;
+    const o = POUR * 12; if (q?.liquid) { this.startMix(); this.kitchen.paint(POUR, paintOf(liquidById(q.liquid))); } else if (q) this.kitchen.paint(POUR, this.scenePaint);
     this.EM[o] = q ? 1 : 0;
     if (q) { this.EM.set([1, ...q.pos, ...q.dir, q.r, q.speed], o); this.EM[o + 10] = 0.12; }
   }
@@ -149,7 +160,7 @@ export class ClothSim {
     this.person = who ? new BodyLink(this, who, def.person, this.bodyParams) : null; const s = def.build(this.person);
     this.def = def; this.scene = s; this.time = 0; this.undoStack = []; this.crumbs = [];
     this.x.grabEnd(); this.x.setMarks(0); this.x.setNZip(0); this.blow(null);
-    this.shots = (s.shots || []).map((q) => ({ ...q }));
+    this.shots = (s.shots || []).map((q) => ({ ...q })); this.kitchen.reset();
 
     // One spacing for every sheet keeps the solver conditioning uniform.
     let area = 0;
@@ -170,7 +181,7 @@ export class ClothSim {
     this.x.setTime(0);
     if (s.animate) { this.animate(0); this.settleKinematics(); }
     if (this.person) { this.person.attach(s); this.bodyChanged(); }
-    this.loadWater(s.water, res, detail);
+    this.loadWater(s.water, res, detail); this.kitchen.setup(s.kitchen);
     this.x.rebuild();
     this.x.computeFrame();
     this.topo++;
@@ -255,6 +266,8 @@ export class ClothSim {
       this.SDF.set(g.data);
       this.x.setSDF(...g.n, ...g.o, g.h);
       C[o + 1] = 0;
+    } else if (c.type === 6) {
+      const q = shapeOf(c.vessel); c.dims = [this.kitchen.profile(c.vessel), Math.hypot(q.R, q.H), q.R, q.H]; C.set(c.dims, o + 1);
     } else C.set(c.dims, o + 1);
     C[o] = c.type;
     C.set(c.pos, o + 5); C.set(c.quat, o + 8); C.set(c.pos, o + 12); C.set(c.quat, o + 15);
@@ -310,9 +323,9 @@ export class ClothSim {
     this.time += dt;
     this.animate(this.time); this.runWater();
     for (const s of this.shots) if (!s.done && this.time >= s.t) { s.done = true; this.throwBall(s.pos.slice(), s.vel.slice(), s.r, s.mass, s.mat); }
-    if (this.person) this.person.before(dt);
+    if (this.person) this.person.before(dt); this.kitchen.before(dt);
     const nv = this.x.getNV();
-    const r = this.x.step(dt); if (this.person) this.person.after(dt);
+    const r = this.x.step(dt); if (this.person) this.person.after(dt); this.kitchen.after(dt);
     if (this.x.getNV() !== nv || r > 0) this.syncCounts();
     if (r < 0) this.unstable = (this.unstable || 0) - r;
     for (const c of this.solid) if (c.mass) { const o = c.slot * 32; c.pos = Array.from(this.CO.subarray(o + 5, o + 8)); c.quat = Array.from(this.CO.subarray(o + 8, o + 12)); }
@@ -326,7 +339,7 @@ export class ClothSim {
     const n = this.nv * 4, m = this.x.getNMark();
     return {
       nv: this.nv, nt: this.nt, P: this.P.slice(0, n), V: this.V.slice(0, n), R: this.R.slice(0, n), PL: this.PL.slice(0, n),
-      FL: this.FL.slice(0, this.nv), WT: this.WT.slice(0, this.nv), TR: this.TR.slice(0, this.nt * 3), A: this.MKA.slice(0, m), B: this.MKB.slice(0, m), crumbs: this.crumbs.slice(),
+      FL: this.FL.slice(0, this.nv), WT: this.WT.slice(0, this.nv), TR: this.TR.slice(0, this.nt * 3), A: this.MKA.slice(0, m), B: this.MKB.slice(0, m), crumbs: this.crumbs.slice(), food: this.kitchen.snapshot(), pasta: this.kitchen.pasta.snapshot(),
     };
   }
 
@@ -340,7 +353,7 @@ export class ClothSim {
     this.MKA.set(s.A); this.MKB.set(s.B); this.x.setMarks(s.A.length);
     this.crumbs = s.crumbs; this.x.setCounts(s.nv, s.nt);
     this.x.rebuild();
-    this.syncCounts();
+    this.syncCounts(); this.kitchen.restore(s.food); this.kitchen.pasta.restore(s.pasta);
     return true;
   }
 

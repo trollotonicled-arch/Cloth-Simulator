@@ -3,7 +3,7 @@ import { ClothSim, SHEET_STRIDE } from './cloth.js';
 
 export function createHost(post) {
   let sim = null, ready = null, sentTopo = -1, pinsDirty = true, wasWet = true, seq = 0, hits = 0;
-  const pool = [], waterPool = []; let bodyWas = false;
+  const pool = [], waterPool = []; let bodyWas = false, foodWas = false;
 
   const topology = () => {
     const { nv, nt } = sim, nb = sim.x.getNBE();
@@ -36,6 +36,7 @@ export function createHost(post) {
       a.set(F.subarray(0, nf * 4));
       for (let i = 0; i < nf * 4; i += 4) for (let k = 0; k < 3; k++) { const v = a[i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
       msg.water = { buf: w, n: nf, d: sim.water.d, tank: sim.water.tank, box: [...lo, ...hi] }; transfer.push(w);
+      if (sim.WP[sim.WI.mix] > 0.5) { const m = sim.fluid.FK.slice(0, nf * 4); msg.water.mix = m; transfer.push(m.buffer); }      // the colour each drop carries
       wasWet = nf > 0;
     }
     const tr = new Float32Array(sim.colliders.length * 7);
@@ -44,15 +45,17 @@ export function createHost(post) {
     msg.undo = sim.undoStack.length;
     if (sim.person) msg.body = sim.person.frame(transfer); else if (bodyWas) msg.body = null;
     bodyWas = !!sim.person;
+    if (sim.kitchen.active) msg.food = sim.kitchen.frame(transfer); else if (foodWas) msg.food = null;
+    foodWas = sim.kitchen.active;
     post(msg, transfer);
   };
-  const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball, face }) => ({ type, dims, pos, quat, mat, sdf, scale, ball, face }));
+  const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball, face, vessel, shape, kitchen, tint, color }) => ({ type, dims, pos, quat, mat, sdf, scale, ball, face, vessel, shape, kitchen, tint, color }));
 
   const commands = {
-    params: (m) => { if (m.body) sim.setBody(m.body); sim.setParams(m.params); },
+    params: (m) => { if (m.paint) sim.scenePaint = m.paint; if (m.body) sim.setBody(m.body); sim.setParams(m.params); },
     bodyData: (m) => { sim.people[m.d.sex] = m.d; }, body: (m) => sim.person?.act(m),
     load(m) {
-      sim.person = null; if (m.body) sim.setBody(m.body); if (m.params) sim.setParams(m.params);
+      sim.person = null; if (m.paint) sim.scenePaint = m.paint; if (m.body) sim.setBody(m.body); if (m.params) sim.setParams(m.params);
       sim.load(m.scene, m.res, m.detail || 1); sentTopo = -1; sim.collidersDirty = true; wasWet = true;
       // give the scene a head start, so that it opens mid-motion
       const t = performance.now(), warm = m.warm || 0;
@@ -84,6 +87,7 @@ export function createHost(post) {
     pin: (m) => { sim.pin(m.p, m.r, m.mode); pinsDirty = true; }, unpinAll: () => { sim.unpinAll(); pinsDirty = true; },
     blow: (m) => sim.blow(m.on ? m : null),
     pour: (m) => sim.pour(m.on ? m : null),
+    food: (m) => sim.kitchen[m.act]?.(m), addFood: (m) => { sim.kitchen.add(m.food, m.pos, m); },
     ball: (m) => sim.throwBall(m.pos, m.vel, m.r, m.mass, m.mat),
   };
 

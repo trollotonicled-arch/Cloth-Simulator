@@ -28,6 +28,7 @@
 #define HASHN (1 << HASHBITS)
 #define EHASHN (1 << 20)
 #define MAXCOL 48
+#define MAXPC 320                  // pieces of food; they follow the colliders in every table
 #define MAXGRAB 4096
 #define MAXGROUP 8
 #define MAXSDF (112 * 144 * 112)
@@ -52,6 +53,11 @@ INLINE float f_min(float a, float b) { return a < b ? a : b; }
 INLINE float f_max(float a, float b) { return a > b ? a : b; }
 INLINE float f_clamp(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
 INLINE float f_floor(float x) { return __builtin_floorf(x); }
+INLINE float sqr(float x) { return x * x; }
+INLINE float f_exp(float x) {       // good to about 1e-4
+  x = f_clamp(x * 1.44269504f, -60.0f, 60.0f); float i = f_floor(x), f = x - i; union { int n; float v; } u; u.n = ((int)i + 127) << 23;
+  return u.v * (1.0f + f * (0.693147f + f * (0.240227f + f * (0.0555f + f * (0.0096f + f * 0.0013f)))));
+}
 
 // ------------------------------------------------------------------ state --
 
@@ -163,7 +169,7 @@ static float G_ROT[MAXGROUP * 2][4]; // group quaternion, previous & current
 // Collider block: 32 floats each.
 //  0 type | 1..4 dims | 5..7 pos | 8..11 quat | 12..14 prev pos | 15..18 prev quat
 // 19 friction | 20 dynamic | 21 mass | 22..24 vel | 25 enabled | 26 rolling speed | 27 tank part: 1 base, 2 glass
-static float CO[MAXCOL][32];
+static float CO[MAXCOL + MAXPC][32];
 static int nCol;
 static float SDF[MAXSDF];
 static int sdfN[3];
@@ -635,7 +641,7 @@ static void computeNormals(void) {
 }
 
 // Relaxing a position pulls it towards the inside of whatever the cloth is wrapped around: put it back on the surface.
-static float cPos[MAXCOL][3];
+static float cPos[MAXCOL + MAXPC][3];
 INLINE v128_t clearOf(int i, v128_t p) {
   float th = PR[PR_THICK] * 0.8f;
   int k = CI[i];
@@ -1022,7 +1028,11 @@ static void solvePairs(void) {
 
 // --------------------------------------------------------------- colliders --
 
-static float cRot[MAXCOL][4], cVel[MAXCOL][3], cAng[MAXCOL][3], cImp[MAXCOL][3], cRad[MAXCOL];
+static float cRot[MAXCOL + MAXPC][4], cVel[MAXCOL + MAXPC][3], cAng[MAXCOL + MAXPC][3], cImp[MAXCOL + MAXPC][3], cRad[MAXCOL + MAXPC];
+static float vesselDist(int k, vec3 p, vec3 *n);
+static float pieceDist(int i, vec3 p, vec3 *n);
+static int nPc;
+static float cTrq[MAXCOL + MAXPC][3];
 
 static float sdfSample(vec3 p, vec3 *g) {
   float x = (p.x - sdfO[0]) / sdfH, y = (p.y - sdfO[1]) / sdfH, z = (p.z - sdfO[2]) / sdfH;
@@ -1089,6 +1099,8 @@ static float shapeDist(const float *c, vec3 p, vec3 *n) {
     *n = v3(p.x / l * nr, ny, p.z / l * nr);
     return dist;
   }
+  if (type == 6) return vesselDist((int)c[1], p, n);
+  if (type == 7) return pieceDist((int)c[1], p, n);
   return sdfSample(p, n);
 }
 
@@ -1099,16 +1111,19 @@ static float boundRadius(const float *c) {
     case 2: return c[1] + c[2];
     case 3: return c[1] + c[2];
     case 4: return f_sqrt(c[1] * c[1] + c[2] * c[2]);
+    case 6: return c[2];
   }
   return 1e6f;
 }
 
 static void refreshContacts(float skin) {
   for (int i = 0; i < nV; i++) CI[i] = -1;
-  statContacts = 0;
-  for (int k = 0; k < nCol; k++) {
-    const float *c = CO[k];
+  statContacts = 0; float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+  if (nPc) for (int i = 0; i < nV; i++) { const float *p = &P[i].x; for (int a = 0; a < 3; a++) { lo[a] = f_min(lo[a], p[a]); hi[a] = f_max(hi[a], p[a]); } }
+  for (int e = 0; e < nCol + nPc; e++) {
+    int k = e < nCol ? e : MAXCOL + e - nCol; const float *c = CO[k];
     if (c[25] < 0.5f || c[28] > 0.5f) continue;
+    if (e >= nCol) { float r = cRad[k] + skin; int off = 0; for (int a = 0; a < 3; a++) if (cPos[k][a] + r < lo[a] || cPos[k][a] - r > hi[a]) off = 1; if (off) continue; }
     float R = cRad[k] + skin, R2 = R * R;
     vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]);
     v128_t cpv = wasm_f32x4_make(cp.x, cp.y, cp.z, 0);
@@ -1232,6 +1247,7 @@ static void solveContacts(float dt, float f, float df) {
         if (CO[k][20] > 0.5f) {
           float m = 1.0f / w;
           cImp[k][0] += n.x * d * m; cImp[k][1] += n.y * d * m; cImp[k][2] += n.z * d * m;
+          if (k >= MAXCOL) { vec3 t = x3(rel, mul3(n, d * m)); cTrq[k][0] += t.x; cTrq[k][1] += t.y; cTrq[k][2] += t.z; }
         }
       }
     }
@@ -1312,7 +1328,9 @@ static void stepBalls(float dt) {
   }
 }
 
+#include "food.c"
 #include "water.c"
+#include "pasta.c"
 
 // ------------------------------------------------------------------- grab --
 
@@ -2083,6 +2101,7 @@ EXPORT(step) int step(float dt) {
     for (int a = 0; a < 4; a++) cRot[k][a] = CO[k][15 + a];
     if (CO[k][20] > 0.5f) for (int a = 0; a < 3; a++) cVel[k][a] = CO[k][22 + a];
   }
+  if (nPc) foodBegin(dt);
   int wet = WP[WP_SPACING] > 0, wEvery = sub <= 4 ? 2 : sub <= 6 ? 3 : 4;
   for (int e = 0, on = nF; e < MAXEMIT; e++) { if (EMT[e][0] > 0.5f) on = 1; if (e == MAXEMIT - 1 && !on && !wetCloth) wet = 0; }
   for (int k = 0; k < nCol; k++) for (int a = 0; a < 8; a++) HIT[k][a] = 0;
@@ -2099,6 +2118,8 @@ EXPORT(step) int step(float dt) {
     applyKinematics((float)(s + 1) / sub);
     colliderPose((float)s / sub, (float)(s + 1) / sub, h);
     stepBalls(h);
+    if (nPc) { foodPredict(h); foodBlades(h); if (s % 3 == 0) foodRefresh(3 * h); foodSolve(h); foodVelocities(h); }
+    if (nPN) pastaStep(h, s, sub, 4);
     solveStretch(h, s & 1);
     if (wetCloth & 2) for (int k = 0; k < 4; k++) solveStretch(h, (s ^ k ^ 1) & 1);      // water is heavy: carry the load without rubbery stretch
     if (s % bEvery == 0) solveBend(h, (s / bEvery) & 1, bEvery);
@@ -2111,19 +2132,20 @@ EXPORT(step) int step(float dt) {
     if ((s & 1) == 0) refreshContacts(thick + 0.03f);
     if (nSkin && s % (sub / 3 + 1) == 0) refreshSkin((float)(s + 1) / sub, thick + 0.03f);
     if (wet) {
-      if (s % wEvery == 0) waterRefresh(h, wEvery);
+      if (s % wEvery == 0) { waterRefresh(h, wEvery); if (nPN) pastaWater(wEvery * h); }
       waterDensity(h);
       solveWaterCloth(h);
-      waterSolids(h);
+      waterSolids(h); vesselSolve(h);
     }
     solveContacts(h, (float)(s + 1) / sub, 1.0f / sub);
-    if (wet) { waterVelocities(h); if (s % wEvery == wEvery - 1 || s == sub - 1) waterViscosity(h * wEvery); }
+    if (wet) { waterVelocities(h); if (s % wEvery == wEvery - 1 || s == sub - 1) { waterViscosity(h * wEvery); if (s == sub - 1 && WP[WP_MIX] > 0.5f) waterMix(dt); } }
     v128_t ih = vsplat(1.0f / h);
     for (int i = 0; i < nV; i++) {
       v128_t v = vmul(vsub(vl(P + i), vl(Q + i)), ih);
       vs(V + i, wasm_f32x4_replace_lane(v, 3, 0.0f));
     }
   }
+  if (nPN) { if (!wet) pastaWater(dt); pastaEnd(dt); }
   gp0 = gp1;
   for (int k = 0; k < nCol; k++) {
     float *c = CO[k];

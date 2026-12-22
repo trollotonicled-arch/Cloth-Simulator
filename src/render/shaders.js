@@ -497,7 +497,7 @@ void main() {
 }`;
 
 const SURFACE = `
-// kind: 0 porcelain 1 marble 2 plaster 3 brass 4 steel 5 walnut 6 lacquer 7 linen
+// kind: 0 porcelain 1 marble 2 plaster 3 brass 4 steel 5 walnut 6 lacquer 7 linen 8 enamel 9 cutting board
 void surface(int kind, vec3 o, vec3 on, vec3 tint, out vec3 base, out vec3 f0, out float rough, out float coat, out vec3 bump) {
   base = vec3(0.8); f0 = vec3(0.04); rough = 0.5; coat = 0.0; bump = vec3(0.0);
   if (kind == 0) { base = vec3(0.79, 0.77, 0.73); rough = 0.38; coat = 0.8; }
@@ -521,6 +521,11 @@ void surface(int kind, vec3 o, vec3 on, vec3 tint, out vec3 base, out vec3 f0, o
     float band = smoothstep(0.012, 0.0, abs(abs(o.y) / max(length(o), 1e-4) - 0.32) - 0.028), sp = abs(fract(atan(o.z, o.x) / 6.28318 * 6.0) - 0.5);
     base = mix(tint, vec3(0.75, 0.72, 0.65), max(band, smoothstep(0.035, 0.028, sp))); rough = 0.5; coat = 1.0;
   }
+  else if (kind == 8) { base = tint; rough = 0.34; coat = 0.7; }
+  else if (kind == 9) {      // strips of maple glued side by side
+    float w = 0.034, i = floor(o.z / w), id = hash12(vec2(i, 3.0)); vec3 q = vec3(o.x * 9.0 + id * 31.0, o.y * 60.0, o.z * 90.0 + id * 7.0); float ring = fbm(q + vec3(0.0, fbm(q * 0.5) * 1.5, 0.0)), fine = vnoise(vec3(o.x * 40.0, o.y * 900.0, o.z * 1500.0)), seam = smoothstep(0.0007, 0.0002, abs(fract(o.z / w) - 0.5) * -w + 0.5 * w);
+    base = mix(vec3(0.50, 0.32, 0.17), vec3(0.66, 0.46, 0.27), ring * 0.8 + 0.45 * id - 0.1) * (0.92 + 0.14 * fine) * (1.0 - 0.35 * seam); rough = 0.5 + 0.12 * fine; coat = 0.12; bump = vec3(0.0, 0.0, (fine - 0.5) * 0.03);
+  }
   else if (kind == 7) { vec2 p = vec2(atan(o.z, o.x) * 90.0, o.y * 620.0); base = o.y > 1.612 || o.y < 0.88 ? vec3(0.07, 0.04, 0.025) : vec3(0.60, 0.53, 0.42) * (0.86 + 0.16 * sin(p.x * 6.2) * sin(p.y)); rough = 0.85; }
 }`;
 
@@ -538,7 +543,7 @@ void main() {
   vec3 dif = vec3(0.0), spc = vec3(0.0);
   float ng = dot(G, uKeyDir), nl = dot(n, uKeyDir);
   if (ng > 0.0 && nl > 0.0) {
-    vec3 E = uKeyCol * caustic(vPos) * keyShadow(vPos + G * (0.003 + 0.005 * (1.0 - ng)), G, noise) * nl;
+    vec3 E = uKeyCol * caustic(vPos) * keyShadow(vPos + G * (0.003 + 0.005 * (1.0 - ng)) * min(uSceneR, 1.0), G, noise) * nl;
     vec3 H = normalize(uKeyDir + V); float nh = dot(n, H), vh = max(dot(V, H), 0.0);
     float ka = max(a, uKeyTan * 0.35), ca = max(0.05, uKeyTan * 0.4);
     dif += E; spc += E * PI * D_ggx(nh, ka) * V_smith(nv, nl, ka) * F_schlick(f0, vh);
@@ -547,7 +552,7 @@ void main() {
   float so = 0.0, sw = 1e-4;
   for (int i = 0; i < DOME; i++) {
     vec3 L = uDomeDir[i]; float g = dot(G, L), p = max(dot(n, L), 0.0) * step(0.0, g), wR = pow(max(dot(R, L), 0.0), 4.0) + 0.01;
-    float vis = g > -0.2 ? domeShadow(i, vPos + G * (0.008 + 0.01 * (1.0 - abs(g))), G, noise) : 0.0;
+    float vis = g > -0.2 ? domeShadow(i, vPos + G * (0.008 + 0.01 * (1.0 - abs(g))) * min(uSceneR, 1.0), G, noise) : 0.0;
     dif += (uDomeCol[i].rgb * vis + uAvgIrr * 0.18 * (1.0 - vis) * uDomeCol[i].w) * p;
     so += wR * vis; sw += wR;
   }
@@ -704,7 +709,7 @@ void main() {
   vec2 bump; float rough; vec3 base = floorMat(vPos.xz, dist, bump, rough);
   vec3 n = normalize(vec3(-bump.x, 1.0, -bump.y));
   float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy);
-  vec3 p = vPos + vec3(0.0, 0.0015, 0.0);
+  vec3 p = vPos + vec3(0.0, 0.0015 * min(uSceneR, 1.0), 0.0);
   vec3 dif = vec3(0.0); float occ = 0.0, wo = 1e-4;
   if (uKeyDir.y > 0.0) dif += uKeyCol * caustic(vPos) * max(dot(n, uKeyDir), 0.0) * keyShadow(p, vec3(0.0, 1.0, 0.0), noise);
   vec3 R = reflect(-V, n);

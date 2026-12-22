@@ -1,5 +1,5 @@
 // Builds the settings panel from the schema in settings.js and keeps it in step with the state.
-import { S, base, touch, TABS, TOOLS, PRINT_NAMES, CONDITIONS, presets, setPresets, snapshot } from './settings.js';
+import { S, base, touch, TABS, TOOLS, PRINT_NAMES, CONDITIONS, LIQUIDS, presets, setPresets, snapshot } from './settings.js';
 import { SCENES } from '../sim/scenes.js';
 import { FABRICS } from '../fabrics.js';
 import { ENVIRONMENTS } from '../render/env.js';
@@ -30,8 +30,9 @@ export class Panel {
 
   slider(c) {
     const id = `c${++uid}`, k = c.k, log = c.log, scale = c.scale || 1, dp = c.dp ?? 2;
-    const to = (v) => (log ? Math.log(v / c.min) / Math.log(c.max / c.min) : (v - c.min) / (c.max - c.min));
-    const from = (x) => { let v = log ? c.min * (c.max / c.min) ** x : c.min + x * (c.max - c.min); if (c.step) v = Math.round(v / c.step) * c.step; return v; };
+    const pow = c.curve || 1;      // gives more room to small values where a logarithm cannot reach zero
+    const to = (v) => (log ? Math.log(v / c.min) / Math.log(c.max / c.min) : Math.max((v - c.min) / (c.max - c.min), 0) ** (1 / pow));
+    const from = (x) => { let v = log ? c.min * (c.max / c.min) ** x : c.min + x ** pow * (c.max - c.min); if (c.step) v = Math.round(v / c.step) * c.step; return v; };
     const fmt = (v) => { const x = v * scale; return x !== 0 && Math.abs(x) < 10 ** -dp ? x.toPrecision(1) : x.toFixed(Math.abs(x) >= 100 ? Math.min(dp, 0) : dp); };
     const name = h('label', { for: id, text: c.label, title: c.tip });
     const reset = h('button', { class: 'reset', type: 'button', title: 'Back to the preset value', 'aria-label': `Reset ${c.label}`, html: ICONS.reset, onclick: () => { S[k] = base[k]; this.on.change(k); this.sync(); } });
@@ -63,6 +64,11 @@ export class Panel {
     const s = h('select', { onchange: () => this.set(c.k, c.opts[s.selectedIndex][0]) }, ...c.opts.map(([, t]) => h('option', { text: t })));
     this.syncers.push(() => { s.selectedIndex = Math.max(0, c.opts.findIndex(([v]) => v === S[c.k])); });
     return h('label', { class: 'row select', title: c.tip }, h('span', { text: c.label }), s);
+  }
+
+  colour(c) {
+    const i = h('input', { type: 'color', oninput: () => this.set(c.k, i.value) }); this.syncers.push(() => { i.value = S[c.k]; });
+    return h('label', { class: 'row pick', title: c.tip }, h('span', { text: c.label }), i);
   }
 
   button(c) { return h('button', { type: 'button', class: 'btn small', text: c.label, onclick: () => this.on.action(c.act) }); }
@@ -104,10 +110,11 @@ export class Panel {
 
   // ------------------------------------------------------------- galleries
   scenes() {
-    const cards = SCENES.map((c, i) => h('button', { type: 'button', class: 'card', title: c.note, onclick: () => this.on.scene(c.id) }, h('span', { class: 'thumb', style: `--i:${i}` }), h('span', { class: 'name', text: c.name })));
+    const cards = SCENES.map((c, i) => h('button', { type: 'button', class: 'card', title: c.note, onclick: () => this.on.scene(c.id) }, h('span', { class: 'thumb', style: `--i:${i};--n:${SCENES.length - 1}` }), h('span', { class: 'name', text: c.name })));
+    const group = (name, wet) => [h('h3', { text: name }), h('div', { class: 'cards' }, ...cards.filter((_, i) => !!SCENES[i].wet === wet))];
     const note = h('p', { class: 'note' });
     this.syncers.push(() => { SCENES.forEach((c, i) => { cards[i].setAttribute('aria-pressed', c.id === S.scene); if (c.id === S.scene) note.textContent = c.note; }); });
-    return [h('div', { class: 'cards' }, ...cards), note, this.toggle({ k: 'keepLook', label: 'Keep my fabric and light when switching' })];
+    return [note, ...group('Water', true), ...group('Cloth', false), this.toggle({ k: 'keepLook', label: 'Keep my fabric, liquid and light when switching' })];
   }
 
   fabrics() {
@@ -137,6 +144,12 @@ export class Panel {
   }
 
   conditions() { return h('div', { class: 'chips' }, ...CONDITIONS.map((c) => h('button', { type: 'button', class: 'chip', text: c.name, onclick: () => this.on.condition(c) }))); }
+
+  liquids() {
+    const chips = LIQUIDS.map((l) => h('button', { type: 'button', class: 'chip', text: l.name, onclick: () => this.on.liquid(l.id) }));
+    this.syncers.push(() => LIQUIDS.forEach((l, i) => chips[i].setAttribute('aria-pressed', l.id === S.liquid)));
+    return h('div', { class: 'chips' }, ...chips);
+  }
 
   // A round pad. Drag to aim; the sliders below it do the same from the keyboard.
   pad(read, write, hint) {

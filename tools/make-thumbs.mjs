@@ -9,17 +9,17 @@ import { fileURLToPath } from 'node:url';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const page = `<!doctype html><canvas id=c></canvas><script type=module>
-import { Renderer } from '/src/render/renderer.js'; import { createHost } from '/src/sim/host.js'; import { S, applyScene, applyFabric, applyEnv, buildLook, params, LIGHT_KEYS } from '/src/ui/settings.js';
+import { Renderer } from '/src/render/renderer.js'; import { createHost } from '/src/sim/host.js'; import { S, applyScene, applyFabric, applyEnv, buildLook, params, LIGHT_KEYS, LIQUID_KEYS } from '/src/ui/settings.js';
 import { SCENES, sceneById } from '/src/sim/scenes.js'; import { FABRICS } from '/src/fabrics.js'; import { ENVIRONMENTS } from '/src/render/env.js';
 const c = document.getElementById('c'), rad = Math.PI / 180; let R, last;
-const host = createHost((m) => { if (m.type === 'error') throw new Error(m.message); if (m.solids) R.setSolids(m.solids); if (m.topo) R.setTopology(m.topo); if (m.type === 'frame') { const n = m.nv * 4, f = new Float32Array(m.buf); R.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box); R.moveSolids(m.tr); last = m; } });
+const host = createHost((m) => { if (m.type === 'error') throw new Error(m.message); if (m.solids) R.setSolids(m.solids); if (m.topo) R.setTopology(m.topo); if (m.type === 'frame') { const n = m.nv * 4, f = new Float32Array(m.buf); R.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box, m.spacing); R.moveSolids(m.tr); if (m.water) R.setWater(m.water); last = m; } });
 window.shoot = async ({ w, h, scene, fabric, env, frames, res, cam, spp, cut, after, ev = 1 }) => {
   const eyeOf = (q) => { const a = q.az * rad, l = q.el * rad, t = q.target; return [t[0] + Math.sin(a) * Math.cos(l) * q.dist, t[1] + Math.sin(l) * q.dist, t[2] + Math.cos(a) * Math.cos(l) * q.dist]; };
   c.width = w * 2; c.height = h * 2; R ||= new Renderer(c);
   if (scene) { applyScene(scene); if (fabric) applyFabric(fabric); await host({ type: 'init' }); await host({ type: 'load', scene, res, params: params() }); await host({ type: 'tick', steps: frames, dt: 1 / 60 });
     if (cut) { const e = eyeOf(sceneById(scene).cam); for (const [a, b] of cut) await host({ type: 'cutPath', eye: e, dirs: Array.from({ length: 25 }, (_, i) => { const d = a.map((v, k) => v + ((b[k] - v) * i) / 24 - e[k]), n = Math.hypot(...d); return d.map((v) => v / n); }) }); await host({ type: 'tick', steps: after, dt: 1 / 60 }); } }
   if (fabric) applyFabric(fabric); if (env) applyEnv(env);
-  R.setLighting(Object.fromEntries(LIGHT_KEYS.map((k) => [k, S[k]]))); R.setFabric(buildLook()); R.resize(c.width, c.height); R.samples = 0;
+  R.setLighting(Object.fromEntries(LIGHT_KEYS.map((k) => [k, S[k]]))); R.setFabric(buildLook()); R.setLiquid(Object.fromEntries(LIQUID_KEYS.map((k) => [k, S[k]]))); R.resize(c.width, c.height); R.samples = 0;
   const q = { ...sceneById(S.scene).cam, ...cam }, t = q.target, eye = eyeOf(q);
   for (let i = 0; i < spp; i++) R.render({ eye, at: t, fov: (q.fov || 35) * rad, focus: q.dist, aperture: 0 }, { photo: spp > 1, photoSamples: spp, floor: true, reflections: true, bloom: 0.12, exposure: ev, vignette: 0.2, grain: 0, contrast: 1.06, saturation: 1.05, warmth: 0, tonemap: 'aces', view: 0 });
   const o = document.createElement('canvas'); o.width = w; o.height = h; const g = o.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, w, h); return o.toDataURL('image/png');
@@ -34,9 +34,12 @@ const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=sw
 const open = async () => { const p = await browser.newPage(); p.on('pageerror', (e) => console.log(String(e))); await p.goto(`http://localhost:${srv.address().port}/`); await p.waitForFunction('window.lists'); return p; };
 
 // When each scene looks its best, in frames, and how close to stand.
-const WHEN = { veil: 190, sphere: 170, curtain: 120, frame: 40, flag: 150, table: 170, twist: 470, layers: 200, spin: 330, skirt: 260, storm: 34, impact: 101, hammock: 100, ring: 110, steps: 190, line: 130 };
+const WHEN = { veil: 190, sphere: 170, curtain: 120, frame: 40, flag: 150, table: 170, twist: 470, layers: 200, spin: 330, skirt: 260, storm: 34, impact: 101, hammock: 100, ring: 110, steps: 190, line: 130,
+  splash: 34, dunk: 60, sling: 90, gate: 50, shroud: 210, hose: 110, raft: 100, fountain: 100, spill: 330 };
+const WET = { splash: 1, dunk: 1, sling: 1, gate: 1, shroud: 1, hose: 1, raft: 1, fountain: 1, spill: 1 };
+const CUTS = { frame: { cut: [[[-0.42, 1.38, 0], [0.4, 0.62, 0]], [[0.4, 1.36, 0], [-0.4, 0.66, 0]]], after: 70 }, gate: { cut: [[[-0.1, 0.45, -0.1], [-0.1, 0.24, 0.1]]], after: 26 }, sling: { cut: [[[-0.14, 0.82, 0.16], [0.14, 0.82, 0.16]]], after: 22 } };
 const jobs = {
-  scenes: { w: 240, h: 160, q: 0.82, run: (p, id) => p.evaluate((o) => window.shoot(o), { w: 240, h: 160, scene: id, frames: WHEN[id], res: 88, spp: 1, ...(id === 'frame' ? { cut: [[[-0.42, 1.38, 0], [0.4, 0.62, 0]], [[0.4, 1.36, 0], [-0.4, 0.66, 0]]], after: 70 } : {}) }) },
+  scenes: { w: 240, h: 160, q: 0.82, run: (p, id) => p.evaluate((o) => window.shoot(o), { w: 240, h: 160, scene: id, frames: WHEN[id], res: id in WET ? 112 : 88, spp: 1, ...CUTS[id] }) },
   envs: { w: 240, h: 160, q: 0.82, first: 'sphere', run: (p, id, i) => p.evaluate((o) => window.shoot(o), { w: 240, h: 160, scene: i ? null : 'sphere', fabric: 'cotton', env: id, frames: 170, res: 80, spp: 1 }) },
   fabrics: { w: 128, h: 128, q: 0.85, run: (p, id, i) => p.evaluate((o) => window.shoot(o), { w: 128, h: 128, scene: i ? null : 'sphere', fabric: id, env: 'studio', frames: 170, res: 110, spp: 1, ev: 1.25, cam: { az: 34, el: 26, dist: 0.66, target: [0.16, 0.6, 0.22] } }) },
 };

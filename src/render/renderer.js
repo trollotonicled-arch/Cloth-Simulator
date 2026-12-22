@@ -412,7 +412,7 @@ export class Renderer {
       uTint: f.sheetTints, uWeft: hexToLinear(f.weftColor || '#ffffff'), uWeftMix: f.weftMix || 0,
       uRough: f.roughness, uAniso: f.anisotropy, uSpec: f.specular, uSpecTint: f.specTint, uMetal: f.metal, uCoat: f.coat,
       uSheen: hexToLinear(f.sheenColor).map((c) => c * f.sheen), uSheenRough: f.sheenRoughness,
-      uTrans: f.translucency, uOpacity: f.opacity, uGaps: f.gaps, uFuzz: f.fuzz, uSlub: f.slub, uCrumple: f.crumple, uHem: f.hem,
+      ...this.water.stain(), uTrans: f.translucency, uOpacity: f.opacity, uGaps: f.gaps, uFuzz: f.fuzz, uSlub: f.slub, uCrumple: f.crumple, uHem: f.hem,
     };
   }
 
@@ -422,6 +422,7 @@ export class Renderer {
     let d = 4;
     const box = (lo, hi) => { let s = 0; for (let a = 0; a < 3; a++) s += Math.max(lo[a] - eye[a], 0, eye[a] - hi[a]) ** 2; d = Math.min(d, Math.sqrt(s)); };
     if (this.box) box(this.box.slice(0, 3), this.box.slice(3, 6));
+    if (this.water.body) box(...this.water.body);
     for (const s of this.solids) d = Math.min(d, Math.max(0, Math.hypot(s.pos[0] - eye[0], s.pos[1] - eye[1], s.pos[2] - eye[2]) - s.mesh.r));
     for (const a of [-1, 1]) for (const b of [-1, 1]) { const v = x[1] * a * t * aspect + y[1] * b * t - z[1]; if (v < 0) d = Math.min(d, eye[1] / -v); }
     return Math.max(0.02, d * 0.6);

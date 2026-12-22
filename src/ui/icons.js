@@ -6,6 +6,7 @@ export const ICONS = {
   punch: svg('<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z"/><circle cx="12" cy="12" r="3.8" stroke-dasharray="2.6 2.2"/>'),
   pin: svg('<circle cx="12" cy="7" r="3.5"/><path d="M12 10.5V21"/>'),
   blow: svg('<path d="M3 9h10.5a2.5 2.5 0 1 0-2.4-3.2M3 13h15.5a2.5 2.5 0 1 1-2.4 3.2M3 17h7.5a2 2 0 1 1-1.9 2.6"/>'),
+  pour: svg('<path d="M12 3.5c3.4 4.2 5.6 7.2 5.6 10.4a5.6 5.6 0 0 1-11.2 0C6.4 10.7 8.6 7.7 12 3.5z"/><path d="M9.4 14.2a2.7 2.7 0 0 0 2.4 2.6"/>'),
   ball: svg('<circle cx="15" cy="9" r="5"/><path d="M8.5 15.5 4 20M7 11.5l-3 3M12.5 17l-3 3"/>'),
   play: svg('<path d="M7.5 5v14l11-7z" fill="currentColor"/>'), pause: svg('<path d="M8.5 5.5v13M15.5 5.5v13" stroke-width="2.6"/>'),
   step: svg('<path d="M6 5.5v13l8.5-6.5z" fill="currentColor"/><path d="M18 5.5v13" stroke-width="2.2"/>'),

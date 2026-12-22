@@ -108,8 +108,8 @@ flat out vec3 vC; flat out float vR; out vec3 vW;
 float h1(float n) { return fract(sin(n) * 43758.5453); }
 void main() {
   int i = gl_InstanceID / 4, k = gl_InstanceID % 4; vec4 P = texelFetch(uPart, ivec2(i & 1023, i >> 10), 0);
-  float id = floor(P.w / 16.0) * 4.0 + float(k), s = k == 0 ? 0.40 : k == 1 ? 0.27 : k == 2 ? 0.19 : 0.12;
-  vR = uD * s * (0.75 + 0.5 * h1(id + 0.7)); vec3 o = k == 0 ? vec3(0.0) : (vec3(h1(id + 1.3), h1(id + 5.1), h1(id + 9.7)) - 0.5) * uD * 2.4;
+  float id = floor(P.w / 16.0) * 4.0 + float(k), s = k == 0 ? 0.27 : k == 1 ? 0.18 : k == 2 ? 0.12 : 0.08;
+  vR = uD * s * (0.55 + 0.75 * h1(id + 0.7)); vec3 o = k == 0 ? vec3(0.0) : (vec3(h1(id + 1.3), h1(id + 5.1), h1(id + 9.7)) - 0.5) * uD * 2.4;
   vC = P.xyz + o; vC.y = max(vC.y, vR * 0.7); vC -= uEye;
   if (mod(P.w, 16.0) >= 2.0 || vR < uPixel * length(vC) * 0.6) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 c = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * vR * 1.12;
@@ -390,7 +390,7 @@ void main() {
         }
         col += X * look(q, x, false, jit); done = true;
       }
-      if (!done) col += X * envSpec(r, 0.2) * 0.7;
+      if (!done) col += X * mix(uFloorLit, envSpec(r, 0.2), sat(r.y * 2.0 + 0.5)) * 0.85;
       if (uFoam > 0.0) {
         float g = vnoise(p * 210.0) * 0.6 + vnoise(p * 90.0) * 0.4, f = sat((foam * 1.5 + froth * 9.0) * uFoam), k = smoothstep(1.0 - f, 1.35 - f, g + 0.18) * sat(f * 3.0);
         if (k > 0.0) { if (!need) E = irradiance(p, n, 0.35, noise) / PI; col = mix(col, uFoamCol * E * (0.75 + 0.35 * g), k * 0.92); }

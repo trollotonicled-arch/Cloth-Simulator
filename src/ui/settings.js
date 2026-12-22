@@ -9,10 +9,12 @@ export const PHYS_KEYS = Object.keys(DEFAULTS);
 export const LOOK_KEYS = ['color', 'color2', 'color3', 'print', 'printSize', 'roughness', 'anisotropy', 'specular', 'coat', 'metal', 'sheen', 'translucency',
   'opacity', 'weaveDepth', 'threadScale', 'fuzz', 'slub', 'crumple', 'hem', 'thickness', 'fray'];
 export const LIGHT_KEYS = ['env', 'keyAz', 'keyEl', 'keyPower', 'keySize', 'ambient'];
+export const LIQUID_KEYS = ['waterColor', 'clarity', 'ior', 'cloudy', 'scatterColor', 'foam', 'foamColor', 'caustics'];
 const AIR = ['windSpeed', 'windDir', 'windLift', 'gust', 'turb', 'turbScale'];
 
 export const S = {
   ...DEFAULTS,
+  liquid: 'water', waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1, waterDetail: '1',
   scene: 'veil', fabric: 'chiffon', res: 'auto', keepLook: false,
   color: '#ece6da', color2: '#f7dcc3', color3: '#7a3a12', print: 'solid', printSize: 0.2, threadScale: 1,
   env: 'gallery', keyAz: 0, keyEl: 45, keyPower: 3, keySize: 6, ambient: 1,
@@ -20,7 +22,7 @@ export const S = {
   reflections: true, showFloor: true, autoRotate: false, view: '0', strainMax: 0.12,
   quality: 'auto', autoScale: true, renderScale: 1, photoSamples: '192',
   speed: 1, paused: false, stats: true,
-  tool: 'knife', grabSize: 0.045, shape: 'circle', punchSize: 0.09, pinSize: 0.03, blowPower: 16, ballSize: 0.09, ballMass: 2, ballSpeed: 7,
+  tool: 'knife', grabSize: 0.045, shape: 'circle', punchSize: 0.09, pinSize: 0.03, blowPower: 16, ballSize: 0.09, ballMass: 2, ballSpeed: 7, pourFrom: 'above', pourSize: 0.018, pourSpeed: 1.6,
 };
 
 // Values set by the active presets. Controls that differ from these are marked as changed.
@@ -46,18 +48,35 @@ export function applyEnv(id) {
   put({ env: e.id, keyAz: e.key.az, keyEl: e.key.el, keyPower: e.key.power, keySize: e.key.size, ambient: 1 });
 }
 
+// Liquids set both how the water moves and how it looks. `clarity` is the depth in metres at which it reaches its colour.
+const FLUID = { viscosity: DEFAULTS.viscosity, tension: DEFAULTS.tension, waterWeight: 1, foamRate: DEFAULTS.foamRate, wallDrag: DEFAULTS.wallDrag, waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1 };
+export const LIQUIDS = [
+  { id: 'water', name: 'Water', set: {} },
+  { id: 'pool', name: 'Pool', set: { waterColor: '#3fbfd8', clarity: 0.7, caustics: 1.4 } },
+  { id: 'sea', name: 'Sea', set: { waterColor: '#1d7480', clarity: 0.45, cloudy: 0.16, scatterColor: '#3c9c9a', foam: 1.8, foamRate: 11 } },
+  { id: 'wine', name: 'Red wine', set: { waterColor: '#6a0c18', clarity: 0.022, cloudy: 0.3, scatterColor: '#7a0a18', foam: 0.35, foamColor: '#d9a0a4', caustics: 0.8 } },
+  { id: 'ink', name: 'Ink', set: { waterColor: '#141c52', clarity: 0.012, foam: 0.15, foamColor: '#8a90c8', caustics: 0.4 } },
+  { id: 'milk', name: 'Milk', set: { waterColor: '#fff4e2', clarity: 0.3, ior: 1.35, cloudy: 0.88, scatterColor: '#f7f1e6', foam: 0.5, viscosity: 3, caustics: 0 } },
+  { id: 'juice', name: 'Orange juice', set: { waterColor: '#ff9d1e', clarity: 0.05, ior: 1.35, cloudy: 0.62, scatterColor: '#ff9320', foam: 0.8, foamColor: '#ffd9a0', viscosity: 2.5, caustics: 0.3 } },
+  { id: 'honey', name: 'Honey', set: { waterColor: '#f0a62e', clarity: 0.055, ior: 1.49, cloudy: 0.12, scatterColor: '#d98a1c', foam: 0, viscosity: 90, wallDrag: 0.7, tension: 40, waterWeight: 1.4, caustics: 0.8 } },
+  { id: 'slime', name: 'Slime', set: { waterColor: '#5cdc2a', clarity: 0.045, ior: 1.42, cloudy: 0.4, scatterColor: '#59d42c', foam: 0, viscosity: 60, wallDrag: 0.45, tension: 45, caustics: 0.5 } },
+];
+export function applyLiquid(id) { const l = LIQUIDS.find((x) => x.id === id) || LIQUIDS[0]; put({ ...FLUID, ...l.set, liquid: l.id }); }
+const FLOW = ['waterLevel', 'seep', 'absorb', 'dryTime', 'clothDrag', 'cling', 'soak', 'waves', 'wavePeriod', 'flow', 'floorLife', 'friction'];
+
 export function applyScene(id) {
   const c = sceneById(id);
   put({ scene: c.id });
   if (!S.keepLook) {
     applyFabric(c.fabric);
     put({ color: c.color || S.color, print: c.pattern || S.print });
-    applyEnv(c.env);
+    applyEnv(c.env); applyLiquid(c.liquid);
     if (c.tool) S.tool = { cut: 'knife' }[c.tool] || c.tool;
   }
   const w = c.wind || {};
+  const flow = Object.fromEntries(FLOW.map((k) => [k, k === 'friction' ? fabricById(S.fabric).phys.friction ?? DEFAULTS.friction : DEFAULTS[k]]));
   put({
-    gravity: DEFAULTS.gravity, damp: DEFAULTS.damp, floor: true, floorFriction: DEFAULTS.floorFriction, tear: false, tearLimit: fabricById(S.fabric).phys.tearLimit, tearRate: DEFAULTS.tearRate,
+    ...flow, substeps: fabricById(S.fabric).phys.substeps ?? DEFAULTS.substeps, gravity: DEFAULTS.gravity, damp: DEFAULTS.damp, floor: true, floorFriction: DEFAULTS.floorFriction, tear: false, tearLimit: fabricById(S.fabric).phys.tearLimit, tearRate: DEFAULTS.tearRate,
     windSpeed: w.speed || 0, windDir: w.dir || 0, windLift: 0, gust: w.gust ?? DEFAULTS.gust, turb: w.turb ?? 0, turbScale: DEFAULTS.turbScale, ...(c.params || {}),
   });
 }
@@ -105,9 +124,10 @@ const defaults = { ...S };
 const clean = (o) => {
   const r = {};
   if (o && typeof o === 'object') for (const k in defaults) if (k in o && (typeof o[k] === typeof defaults[k] || k === 'res') && (typeof o[k] !== 'number' || Number.isFinite(o[k])) && !TRANSIENT.has(k)) r[k] = o[k];
-  for (const k of ['color', 'color2', 'color3']) if (r[k] && !/^#[0-9a-f]{6}$/i.test(r[k])) delete r[k];
+  for (const k of ['color', 'color2', 'color3', 'waterColor', 'scatterColor', 'foamColor']) if (r[k] && !/^#[0-9a-f]{6}$/i.test(r[k])) delete r[k];
   if (r.scene && !SCENES.some((x) => x.id === r.scene)) delete r.scene;
   if (r.fabric && !FABRICS.some((x) => x.id === r.fabric)) delete r.fabric;
+  if (r.liquid && !LIQUIDS.some((x) => x.id === r.liquid)) delete r.liquid;
   if (r.env && !ENVIRONMENTS.some((x) => x.id === r.env)) delete r.env;
   if (r.print === 'image') r.print = 'solid';      // an uploaded picture is not part of the settings
   return r;
@@ -120,6 +140,7 @@ export function restore(o) {
   if (c.scene) applyScene(c.scene);
   if (c.fabric) applyFabric(c.fabric);
   if (c.env) applyEnv(c.env);
+  if (c.liquid) applyLiquid(c.liquid);
   Object.assign(S, c);
 }
 export const saveState = () => store.set('state', snapshot());
@@ -145,6 +166,8 @@ export function decode(code) {
 const sl = (k, label, min, max, o = {}) => ({ t: 'slider', k, label, min, max, ...o });
 const tg = (k, label, tip) => ({ t: 'toggle', k, label, tip });
 const se = (k, label, opts, tip) => ({ t: 'select', k, label, opts, tip });
+const co = (k, label) => ({ t: 'colour', k, label });
+const bt = (label, act) => ({ t: 'button', label, act });
 
 export const PRINT_NAMES = { solid: 'Solid', stripes: 'Stripes', pinstripe: 'Pinstripe', gingham: 'Gingham', tartan: 'Tartan', dots: 'Dots', checker: 'Checker', chevron: 'Chevron', grid: 'Grid', damask: 'Damask', floral: 'Floral', ombre: 'Ombre', tiedye: 'Tie-dye', image: 'Your image' };
 
@@ -152,7 +175,7 @@ export const TABS = [
   { id: 'scene', name: 'Scene', sections: [
     { custom: 'scenes' },
     { title: 'Cloth detail', items: [
-      se('res', 'Mesh resolution', [['auto', 'Automatic'], [64, '4 thousand points'], [96, '9 thousand points'], [128, '16 thousand points'], [160, '26 thousand points'], [200, '40 thousand points'], [256, '65 thousand points']], 'Restarts the scene. More points give finer folds and cuts and cost more processor time.'),
+      se('res', 'Mesh resolution', [['auto', 'Automatic'], [64, '4 thousand points'], [96, '9 thousand points'], [128, '16 thousand points'], [160, '26 thousand points'], [200, '40 thousand points'], [256, '65 thousand points']], 'Restarts the scene. More points give finer folds, cuts and water and cost more processor time.'),
       sl('substeps', 'Solver steps per frame', 6, 40, { step: 1, dp: 0, tip: 'More steps make the cloth stretch less and collide more reliably.' }),
     ] },
     { title: 'Your presets', custom: 'presets' },
@@ -188,6 +211,25 @@ export const TABS = [
       sl('selfThick', 'Gap between layers', 0.002, 0.014, { unit: 'mm', scale: 1000, dp: 1 }), sl('thick', 'Gap to objects', 0.001, 0.012, { unit: 'mm', scale: 1000, dp: 1 }),
     ] },
     { title: 'Damping', items: [sl('damp', 'Motion', 0, 4, { unit: '/s' }), sl('bendDamp', 'Folding', 0, 0.05, { dp: 3 }), sl('stretchDamp', 'Stretching', 0, 0.02, { dp: 4 }), sl('vmax', 'Speed limit', 2, 30, { unit: 'm/s', dp: 0 })] },
+  ] },
+  { id: 'water', name: 'Water', sections: [
+    { title: 'Liquid', custom: 'liquids', items: [
+      sl('viscosity', 'Thickness', 0, 200, { step: 0.1, dp: 1, tip: 'Low is water, high is honey.', curve: 3 }), sl('tension', 'Surface tension', 0, 90, { dp: 0, tip: 'Holds drops and streams together.' }), sl('wallDrag', 'Sticks to objects', 0, 1, { tip: 'Slows the liquid where it touches glass, the floor and other objects.' }),
+    ] },
+    { title: 'Amount and flow', items: [
+      sl('waterLevel', 'Fill level', 0.2, 1.5, { unit: '%', scale: 100, dp: 0, tip: 'Restarts the scene.' }), sl('flow', 'Tap and pump flow', 0, 2, { unit: '%', scale: 100, dp: 0 }),
+      sl('waves', 'Waves', 0, 5, { dp: 1, tip: 'Rocks the water from side to side.' }), sl('wavePeriod', 'Time between waves', 0.4, 4, { log: true, unit: 's' }), sl('floorLife', 'Puddles on the floor last', 0.5, 40, { log: true, unit: 's', dp: 0 }),
+      se('waterDetail', 'Water detail', [['0.8', 'Coarse'], ['1', 'Normal'], ['1.2', 'Fine'], ['1.4', 'Very fine']], 'Restarts the scene. Finer water costs more processor time.'), bt('Drain all water', 'drain'),
+    ] },
+    { title: 'Water and cloth', items: [
+      sl('waterWeight', 'Weight on the cloth', 0.1, 4, { log: true, unit: '\u00d7', tip: 'How heavily water presses on the cloth and on floating things.' }), sl('clothDrag', 'Drag on the cloth', 0, 1, { tip: 'How strongly running water pulls the cloth along.' }),
+      sl('cling', 'Clings to surfaces', 0, 1, { tip: 'Makes water run along cloth and objects instead of dropping off.' }),
+      sl('seep', 'Leaks through', 0, 12, { dp: 1, tip: 'At zero the cloth is watertight until you cut it.' }), sl('absorb', 'Soaks up water', 0, 12, { dp: 1 }), sl('soak', 'Extra weight when soaked', 0, 4, { unit: '\u00d7', dp: 1 }), sl('dryTime', 'Drying time', 2, 600, { log: true, unit: 's', dp: 0 }),
+    ] },
+    { title: 'Look', items: [
+      co('waterColor', 'Colour'), sl('clarity', 'See-through depth', 0.005, 6, { log: true, unit: 'cm', scale: 100, dp: 1, tip: 'How deep it gets before it takes on its full colour.' }), sl('cloudy', 'Cloudiness', 0, 1), co('scatterColor', 'Cloud colour'),
+      sl('ior', 'Bending of light', 1, 1.8, { tip: 'Refractive index. Water is 1.33, honey 1.49.' }), sl('foam', 'Foam', 0, 3), sl('foamRate', 'Foam build-up', 0, 30, { dp: 0 }), sl('caustics', 'Light patterns', 0, 3, { tip: 'Bright lines where the surface focuses light. Strongest under a small, bright light such as the sun.' }),
+    ] },
   ] },
   { id: 'world', name: 'World', sections: [
     { title: 'Conditions', custom: 'conditions' },
@@ -225,7 +267,8 @@ export const TOOLS = [
   { id: 'knife', key: 'C', name: 'Cut', hint: 'Drag across the cloth to cut it. Right-drag or use two fingers to look around.', items: [] },
   { id: 'line', key: 'X', name: 'Straight cut', hint: 'Drag a line and let go to cut along it.', items: [] },
   { id: 'punch', key: 'H', name: 'Punch', hint: 'Click to cut a shape out of the cloth.', items: [se('shape', 'Shape', [['circle', 'Circle'], ['square', 'Square'], ['star', 'Star'], ['heart', 'Heart']]), sl('punchSize', 'Size', 0.025, 0.4, { log: true, unit: 'cm', scale: 200, dp: 0 })] },
-  { id: 'pin', key: 'P', name: 'Pin', hint: 'Click the cloth to pin it in place, or click a pin to release it.', items: [sl('pinSize', 'Pin size', 0.008, 0.2, { log: true, unit: 'cm', scale: 100, dp: 1 }), { t: 'button', label: 'Release all pins', act: 'unpinAll' }] },
+  { id: 'pin', key: 'P', name: 'Pin', hint: 'Click the cloth to pin it in place, or click a pin to release it.', items: [sl('pinSize', 'Pin size', 0.008, 0.2, { log: true, unit: 'cm', scale: 100, dp: 1 }), bt('Release all pins', 'unpinAll')] },
+  { id: 'pour', key: 'W', name: 'Pour water', hint: 'Hold to pour water. It works in every scene.', items: [se('pourFrom', 'From', [['above', 'Above'], ['hose', 'The camera']]), sl('pourSize', 'Width', 0.008, 0.05, { log: true, unit: 'cm', scale: 200, dp: 1 }), sl('pourSpeed', 'Speed', 0.3, 7, { log: true, unit: 'm/s', dp: 1 }), bt('Drain', 'drain')] },
   { id: 'blow', key: 'B', name: 'Blow', hint: 'Hold to blow air at the cloth.', items: [sl('blowPower', 'Strength', 3, 60, { log: true, unit: 'm/s', dp: 0 })] },
   { id: 'ball', key: 'T', name: 'Throw ball', hint: 'Click to throw a ball at that spot.', items: [sl('ballSize', 'Size', 0.03, 0.22, { log: true, unit: 'cm', scale: 200, dp: 0 }), sl('ballMass', 'Weight', 0.05, 30, { log: true, unit: 'kg', dp: 1 }), sl('ballSpeed', 'Speed', 1, 14, { unit: 'm/s', dp: 0 })] },
 ];

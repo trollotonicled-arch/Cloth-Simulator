@@ -250,7 +250,7 @@ export const SCENES = [
   },
   // ------------------------------------------------------------------ water
   {
-    id: 'splash', name: 'Dam break', wet: true, note: 'A wall of water collapses, slams into three columns and sloshes back.',
+    id: 'splash', name: 'Dam break', wet: true, dry: true, note: 'A wall of water collapses, slams into three columns and sloshes back.',
     fabric: 'silk', env: 'studio', cam: { az: 28, el: 17, dist: 2.05, target: [0, 0.42, 0] }, size: 1, tool: 'ball',
     params: { substeps: 7 },
     build: () => {
@@ -276,14 +276,14 @@ export const SCENES = [
     },
   },
   {
-    id: 'sling', name: 'Water sling', wet: true, note: 'A canvas holds ten litres of water. Cut it open and let it pour.',
+    id: 'sling', name: 'Water sling', wet: true, note: 'A nylon sling holds twenty litres of water. Cut it open and let it pour.',
     fabric: 'nylon', color: '#e0a526', env: 'studio', cam: { az: 28, el: 14, dist: 2.7, target: [0, 0.62, 0] }, size: 0.9, tool: 'cut',
     params: { substeps: 10 }, meshScale: 0.55,
     build: () => {
       const R = 0.42, top = 1.02, t = { min: [-0.27, 0.12, -0.27], max: [0.27, 0.42, 0.27], wall: 0.01 };
       return {
         sheets: [{ kind: 'disc', r: R * 1.12, map: (x, z) => [x / 1.12, top - 0.2 * (1 - (x * x + z * z) / (R * 1.12) ** 2), z / 1.12], pin: (x, z) => (hypot(x, z) > R * 1.12 - 1e-3 ? 0 : -1) }],
-        colliders: [plinth(t), torus(R, 0.014, [0, top + 0.004, 0], { mat: 'steel', ghost: true }), ...[0, 1, 2].map((i) => cylinder(0.011, top / 2, 0.004, [cos(i * 2.0944 + 0.5) * (R + 0.012), top / 2, sin(i * 2.0944 + 0.5) * (R + 0.012)], { mat: 'steel', ghost: true }))],
+        colliders: [plinth(t), torus(R + 0.0155, 0.014, [0, top + 0.003, 0], { mat: 'steel', ghost: true }), ...[0, 1, 2].map((i) => cylinder(0.011, top / 2, 0.004, [cos(i * 2.0944 + 0.5) * (R + 0.0275), top / 2, sin(i * 2.0944 + 0.5) * (R + 0.0275)], { mat: 'steel', ghost: true }))],
         water: { d: 0.0155, budget: 9000, tank: t, fill: [{ min: [-0.17, top - 0.12, -0.17], max: [0.17, top + 0.05, 0.17], fixed: true }] },
       };
     },
@@ -296,7 +296,7 @@ export const SCENES = [
       const y = 0.2, W = 0.36, H = 0.33, x0 = -0.1, t = { min: [-0.48, y, -W / 2], max: [0.48, y + 0.4, W / 2], wall: 0.01 }, house = (x, z, r) => box(0.028, 0.03, 0.036, 0.003, [x, y + 0.03, z], { quat: axis(0, 1, 0, r), mat: 'plaster', friction: 1 });
       return {
         sheets: [{ kind: 'rect', w: W + 0.004, h: H, map: (u, v) => [x0 + 0.05 * sin((PI * u) / W) * sin((PI * min(v, H * 0.92)) / (H * 0.92)) , y + 0.0015 + H - v, u - W / 2 - 0.002], pin: (u, v) => (u < 1e-4 || u > W + 0.0039 || v > H - 1e-4 || v < 1e-4 ? 0 : -1) }],
-        colliders: [plinth(t, 'marble'), house(0.16, -0.08, 0.3), house(0.24, 0.07, -0.4), house(0.36, -0.05, 0.1), capsule(0.006, W / 2, [x0, y + H + 0.004, 0], { quat: axis(1, 0, 0, PI / 2), mat: 'steel', ghost: true })],
+        colliders: [plinth(t, 'marble'), house(0.16, -0.08, 0.3), house(0.24, 0.07, -0.4), house(0.36, -0.05, 0.1), capsule(0.006, W / 2, [x0, y + H + 0.0085, 0], { quat: axis(1, 0, 0, PI / 2), mat: 'steel', ghost: true })],
         water: { d: 0.0155, budget: 10000, tank: t, fill: [{ min: [-0.48, y, -W / 2], max: [x0 - 0.012, y + 0.27, W / 2] }] },
       };
     },
@@ -304,27 +304,28 @@ export const SCENES = [
   {
     id: 'shroud', name: 'Wet drapery', wet: true, note: 'Water runs over a veiled marble bust. The cloth soaks, darkens and clings.',
     fabric: 'silk', color: '#cfc4b0', env: 'gallery', cam: { az: 28, el: 9, dist: 2.15, target: [0, 0.78, 0] }, size: 0.95,
-    params: { substeps: 9, friction: 0.6, absorb: 5, clothDrag: 0.5 }, meshScale: 0.62,
+    params: { substeps: 9, friction: 0.6, absorb: 9, clothDrag: 0.8, cling: 0.8, dryTime: 90 }, meshScale: 0.62,
     build: () => {
       const y = 0.18, t = { min: [-0.36, y, -0.3], max: [0.36, y + 0.2, 0.3], wall: 0.01 };
       return {
         sheets: [{ kind: 'rect', w: 1.0, h: 1.0, map: flat(1.2, 0, 0.02, 0.72) }],
-        colliders: [plinth(t), cylinder(0.12, 0.12, 0.01, [0, y + 0.12, 0], { mat: 'marble' }), sculpt('bust', [0, y + 0.24, 0], 0.92, { friction: 4 })],
-        water: { d: 0.0155, budget: 9000, tank: t, pump: true, fill: [{ min: [-0.36, y, -0.3], max: [0.36, y + 0.045, 0.3], fixed: true }], emitters: [{ pos: [0.0, 1.45, 0.02], dir: [0, -1, 0], r: 0.036, speed: 1.2, spread: 0.1, on: [1.2, 1e9] }] },
+        colliders: [plinth(t), cylinder(0.12, 0.12, 0.01, [0, y + 0.12, 0], { mat: 'marble' }), sculpt('bust', [0, y + 0.24, 0], 0.92, { friction: 4 }),
+          cylinder(0.036, 0.028, 0.006, [0, 1.378, 0.02], { mat: 'brass', ghost: true }), cylinder(0.013, 0.9, 0.004, [0, 2.29, 0.02], { mat: 'brass', ghost: true })],
+        water: { d: 0.0155, budget: 9000, tank: t, pump: true, fill: [{ min: [-0.36, y, -0.3], max: [0.36, y + 0.045, 0.3], fixed: true }], emitters: [{ pos: [0, 1.345, 0.02], dir: [0, -1, 0], r: 0.03, speed: 1.3, spread: 0.02, on: [1.0, 1e9] }] },
       };
     },
   },
   {
     id: 'hose', name: 'Hose and curtain', wet: true, note: 'A jet hits a hanging sheet, bends it back and runs off. Slash it to let the jet through.',
-    fabric: 'cotton', color: '#dfe6ea', env: 'day', cam: { az: 38, el: 9, dist: 2.7, target: [0.05, 0.72, 0] }, size: 0.85, tool: 'cut',
+    fabric: 'canvas', color: '#dfe6ea', env: 'day', cam: { az: 42, el: 10, dist: 2.75, target: [0.05, 0.7, -0.12] }, size: 0.85, tool: 'cut',
     params: { substeps: 9 }, meshScale: 0.55,
     build: () => {
-      const y = 0.12, W = 0.7, H = 0.86, top = 1.26, t = { min: [-0.42, y, -0.42], max: [0.42, y + 0.2, 0.42], wall: 0.01 };
+      const y = 0.12, W = 0.7, H = 0.86, top = 1.26, t = { min: [-0.42, y, -0.86], max: [0.42, y + 0.2, 0.06], wall: 0.01 };
       return {
         sheets: [{ kind: 'rect', w: W, h: H, map: (u, v) => [(u - W / 2) * 0.94, top - v, -0.1 + 0.018 * sin(u * 26) * (1 - 0.6 * v)], pin: (u, v) => (v < 1e-4 ? 0 : -1) }],
         colliders: [plinth(t), capsule(0.009, 0.42, [0, top + 0.008, -0.1], { quat: axis(0, 0, 1, PI / 2), mat: 'brass', ghost: true }), ...[-1, 1].map((s) => cylinder(0.011, (top - 0.02) / 2, 0.004, [s * 0.46, (top - 0.02) / 2 + 0.014, -0.1], { mat: 'brass', ghost: true })),
-          cylinder(0.026, 0.055, 0.004, [0, 0.655, 0.66], { quat: axis(1, 0, 0, 1.35), mat: 'brass', ghost: true }), cylinder(0.012, 0.31, 0.004, [0, 0.31, 0.68], { mat: 'brass', ghost: true })],
-        water: { d: 0.0155, budget: 9000, tank: t, pump: true, reach: 1.2, fill: [{ min: [-0.42, y, -0.42], max: [0.42, y + 0.06, 0.42], fixed: true }], emitters: [{ pos: [0, 0.668, 0.6], dir: [0, 0.22, -0.975], r: 0.022, speed: 3.1, spread: 0.04, on: [0.5, 1e9] }] },
+          cylinder(0.026, 0.055, 0.004, [0, 0.63, 0.645], { quat: axis(1, 0, 0, -0.85), mat: 'brass', ghost: true }), cylinder(0.012, 0.295, 0.004, [0, 0.295, 0.665], { mat: 'brass', ghost: true })],
+        water: { d: 0.0155, budget: 9000, tank: t, pump: true, reach: 1.2, fill: [{ min: [-0.42, y, -0.86], max: [0.42, y + 0.06, 0.06], fixed: true }], emitters: [{ pos: [0, 0.668, 0.6], dir: [0, 0.66, -0.75], r: 0.022, speed: 3.5, spread: 0.04, on: [0.5, 1e9] }] },
       };
     },
   },
@@ -343,7 +344,7 @@ export const SCENES = [
     },
   },
   {
-    id: 'fountain', name: 'Fountain', wet: true, note: 'Three jets climb out of a pool and fall back into it. Water only.',
+    id: 'fountain', name: 'Fountain', wet: true, dry: true, note: 'Three jets climb out of a pool and fall back into it. Water only.',
     fabric: 'silk', env: 'day', cam: { az: 30, el: 14, dist: 2.3, target: [0, 0.52, 0] }, size: 1, tool: 'ball',
     params: { substeps: 7 },
     build: () => {

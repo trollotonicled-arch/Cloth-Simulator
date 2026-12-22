@@ -211,7 +211,7 @@ void main() {
   p += n * aBary.y * uThick * 0.5;
   vPos = p;
   vN = normalize(o + n * aBary.y * 0.8);
-  vT = vec4(e, 0.0);
+  vT = vec4(e, mix(texelFetch(uTan, a, 0).w, texelFetch(uTan, b, 0).w, t));
   vUv = mix(texelFetch(uUvs, a, 0), texelFetch(uUvs, b, 0), t);
   vStrain = vec2(0.0); vBary = vec3(1.0); vCut = float(aEdge.w) + 1.0;
   gl_Position = uViewProj * vec4(p, 1.0);
@@ -255,7 +255,7 @@ void main() {
   float wd = uYarn * (1.0 - 0.6 * t), mn = uPix * dist * 0.75;
   vAlpha = sat(wd / mn) * smoothstep(1.0, 0.55, t);
   q += side * aBary.y * max(wd, mn) * 0.5;
-  vPos = q; vN = normalize(view + side * aBary.y * 0.7); vT = vec4(tan, 0.0); vUv = uv; vWarp = warp ? 1.0 : 0.0;
+  vPos = q; vN = normalize(view + side * aBary.y * 0.7); vT = vec4(tan, texelFetch(uTan, a, 0).w); vUv = uv; vWarp = warp ? 1.0 : 0.0;
   gl_Position = L > 0.0 ? uViewProj * vec4(q, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
 }`;
 
@@ -297,6 +297,8 @@ uniform float uClip;                // mirror pass: discard below the floor
 uniform int uBlend;                 // sheer fabric: one sorted, blended surface instead of two shells
 uniform int uView;                  // 0 shaded, 1 tension, 2 wireframe, 3 clay
 uniform float uStrainMax;
+uniform vec4 uStain;                // what soaked cloth looks through: colour of the liquid, share of it that is opaque
+uniform vec3 uStainCol;
 out vec4 frag;
 
 vec3 heat(float t) {
@@ -321,12 +323,13 @@ void main() {
   vec3 B = cross(N, T) * hand;
   float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy);
   int sheet = int(vUv.z + 0.5) & 3;
+  float wet = smoothstep(0.03, 0.75, vT.w + (texture(uWeaveB, vUv.xy / uTile * 0.31).w - 0.5) * 0.12 * step(0.01, vT.w));
 
   // ---- weave: slopes, their second moments, yarn id, coverage, height
   vec2 wuv = vUv.xy / uTile;
   vec4 wa = texture(uWeaveA, wuv), wb = texture(uWeaveB, wuv);
-  vec2 slope = wa.xy * uWeaveDepth;
-  vec2 var = max(wb.xy - wa.xy * wa.xy, 0.0) * uWeaveDepth * uWeaveDepth;
+  vec2 slope = wa.xy * uWeaveDepth * (1.0 - 0.45 * wet);
+  vec2 var = max(wb.xy - wa.xy * wa.xy, 0.0) * uWeaveDepth * uWeaveDepth * (1.0 - 0.7 * wet);
   float warpM = wa.z, cover = wa.w, height = wb.z, fibre = wb.w;
   // slow variation so that repeats never line up
   float slub = texture(uWeaveB, vec2(vUv.x * 0.37, vUv.y * 7.0) / uTile * 0.13).w * 0.5 + texture(uWeaveB, vec2(vUv.x * 7.0, vUv.y * 0.37) / uTile * 0.13).w * 0.5;
@@ -378,22 +381,25 @@ void main() {
     if (uView == 1) base = heat(max(vStrain.x, vStrain.y) / uStrainMax);
     else if (uView == 3) base = vec3(0.52, 0.5, 0.48);
   #endif
+  // water between the fibres lets light sink in deeper: the colour darkens and saturates
+  if (wet > 0.0 && (uView == 0 || uView == 2)) base = mix(base, mix(pow(base, vec3(1.55)) * 0.86 * uStain.rgb, uStainCol, uStain.a), wet);
   base = min(base, vec3(0.92));
 
   // ---- BRDF parameters
-  float a = uRough * uRough;
+  float rough = mix(uRough, min(uRough, 0.42), wet), coat = max(uCoat, wet * 0.75), fuzz = uFuzz * (1.0 - 0.8 * wet), trans = mix(uTrans, min(uTrans + 0.18, 1.0), wet);
+  float a = rough * rough;
   float ax = clamp(sqrt(sq(a * (1.0 + uAniso)) + 2.0 * var.x), 0.02, 1.0);
   float ay = clamp(sqrt(sq(a * (1.0 - uAniso)) + 2.0 * var.y), 0.02, 1.0);
   // warp and weft floats reflect along their own axis
   vec2 al = mix(vec2(ay, ax), vec2(ax, ay), warpM);
   vec3 f0 = mix(vec3(uSpec), base, uMetal) * mix(vec3(1.0), base / max(lum(base), 0.04), uSpecTint * (1.0 - uMetal));
   f0 = min(f0, vec3(0.95));
-  vec3 diffuse = base * (1.0 - uMetal), sheen = uSheen * mix(vec3(1.0), base / max(max(base.r, max(base.g, base.b)), 0.05), 0.55);
+  vec3 diffuse = base * (1.0 - uMetal), sheen = uSheen * (1.0 - 0.8 * wet) * mix(vec3(1.0), base / max(max(base.r, max(base.g, base.b)), 0.05), 0.55);
   if (uView == 1 || uView == 3) { f0 = vec3(0.03); sheen = vec3(0.02); }
   float nv = max(dot(n, V), 1e-3), tv = dot(T, V), bv = dot(B, V);
   float sheenLoss = 1.0 - 0.45 * max(sheen.r, max(sheen.g, sheen.b)) * (0.35 + 0.65 * pow(1.0 - nv, 3.0));
-  vec3 transCol = diffuse * sqrt(max(diffuse, 0.0)) * 1.25 * uTrans;   // light is filtered twice
-  diffuse *= 1.0 - 0.55 * uTrans;
+  vec3 transCol = diffuse * sqrt(max(diffuse, 0.0)) * 1.25 * trans;   // light is filtered twice
+  diffuse *= 1.0 - 0.55 * trans;
 
   vec3 dif = vec3(0.0), tra = vec3(0.0), shn = vec3(0.0), spc = vec3(0.0);
 
@@ -404,14 +410,14 @@ void main() {
     float vis = keyShadow(vPos + G * s * bias + L * 0.002, G, noise);
     if (vis > 0.0) {
       vec3 E = uKeyCol * vis * caustic(vPos);
-      float w = uFuzz * 0.35;
+      float w = fuzz * 0.35;
       float lit = sat((nl + w) / sq(1.0 + w)) * smoothstep(-0.12, 0.1, ng + w * 0.5);
       dif += E * lit;
       tra += E * sat(-nl * 0.8 + 0.2) * smoothstep(0.08, -0.15, ng);
       if (nl > 0.0 && ng > 0.0) {
         vec3 H = normalize(L + V); float nh = dot(n, H), vh = max(dot(V, H), 0.0);
         spc += E * nl * PI * D_aniso(dot(T, H), dot(B, H), nh, al.x, al.y) * V_aniso(al.x, al.y, tv, bv, dot(T, L), dot(B, L), nv, nl) * F_schlick(f0, vh);
-        if (uCoat > 0.0) spc += E * nl * PI * uCoat * D_ggx(nh, 0.06) * V_smith(nv, nl, 0.06) * F_schlick(vec3(0.04), vh);
+        if (coat > 0.0) spc += E * nl * PI * coat * D_ggx(nh, 0.06) * V_smith(nv, nl, 0.06) * F_schlick(vec3(0.04), vh);
       }
       vec3 H = normalize(L + V); float nlw = sat(nl * 0.85 + 0.15);
       shn += E * nlw * PI * D_charlie(sat(dot(n, H)), uSheenRough) * V_neubelt(nv, nlw) * step(0.0, ng + 0.12);
@@ -445,7 +451,7 @@ void main() {
   }
   vec2 ab = envBRDF(sqrt((al.x + al.y) * 0.5), nv);
   spc += env / ew * specOcc * (f0 * ab.x + ab.y * sat(lum(f0) * 25.0));
-  if (uCoat > 0.0) spc += envSpec(R, 0.24) * specOcc * uCoat * (0.04 * envBRDF(0.24, nv).x + envBRDF(0.24, nv).y);
+  if (coat > 0.0) spc += envSpec(R, 0.24) * specOcc * coat * (0.04 * envBRDF(0.24, nv).x + envBRDF(0.24, nv).y);
 
   vec3 col = (diffuse * dif + transCol * tra) / PI * sheenLoss + spc * (uMetal > 0.0 ? 1.0 : cavity) + sheen * shn / PI;
 

@@ -1,5 +1,5 @@
 // End-to-end checks of the real page with real pointer input. Needs Playwright with Chromium.
-// node test/ui.e2e.mjs [desktop|presets|phone|single] [--shots dir]
+// node test/ui.e2e.mjs [desktop|water|presets|photo|phone|single] [--shots dir]
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -51,6 +51,21 @@ const suites = {
     await p.keyboard.press('g'); await drag(p, [[330, 330], [400, 380]]); await p.keyboard.press('p'); await p.mouse.click(300, 320); await p.keyboard.press('b'); await p.mouse.move(330, 300); await p.mouse.down(); await p.waitForTimeout(500); await p.mouse.up();
     await drag(p, [[500, 100], [420, 140]], { button: 'right' });
     clean(p);
+  },
+  async water() {
+    const p = await open(), drops = () => stat(p, /([\d,]+) drop/), box = (q) => p.locator(q).boundingBox();
+    // pouring over a cloth scene, then draining it
+    await scene(p, 'Sphere drape'); assert.equal(await drops(), 0); await p.keyboard.press('w');
+    const [a, b] = [await box('#tools'), await box('#toolopts')]; assert.ok(a.y + a.height <= b.y || a.x + a.width <= b.x, 'the tool options do not cover the tools');
+    await p.mouse.move(330, 260); await p.mouse.down(); await until(async () => (await drops()) > 5, 'water is poured'); await p.mouse.move(350, 270, { steps: 4 }); await shot(p, 'pour'); await p.mouse.up();
+    await p.locator('#toolopts').getByRole('button', { name: 'Drain' }).click(); await until(async () => (await drops()) === 0, 'drained');
+    // water without any cloth
+    await scene(p, 'Dam break'); await until(async () => (await drops()) > 1000, 'a tank of water'); assert.equal(await points(p), 0); await shot(p, 'dam-break');
+    // a cloth wall: cut it open, change the liquid while it runs
+    await scene(p, 'Cloth dam'); const n0 = await points(p); await p.keyboard.press('x'); await drag(p, [[250, 260], [300, 380]]); await until(async () => (await points(p)) > n0, 'the dam is cut');
+    await p.click('#tab-water'); await p.click('.chip:has-text("Red wine")'); await until(async () => (await p.textContent('#subtitle')).includes('red wine'), 'liquid changes'); assert.equal(await p.locator('#page-water').getByLabel('Colour', { exact: true }).inputValue(), '#6a0c18');
+    const v = p.locator('#page-water').getByLabel('Thickness value'); await v.fill('80'); await v.press('Enter'); assert.equal(await v.inputValue(), '80.0'); await p.waitForTimeout(1500); await shot(p, 'wine');
+    await p.waitForTimeout(500); await p.reload(); await p.waitForSelector('#loading.done', { state: 'attached', timeout: 45000 }); assert.ok((await p.textContent('#subtitle')).includes('red wine'), 'the liquid survives a reload'); clean(p);
   },
   async presets() {
     const p = await open();

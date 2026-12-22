@@ -3,7 +3,7 @@ import { Renderer } from './render/renderer.js';
 import { createHost } from './sim/host.js';
 import { sceneById } from './sim/scenes.js';
 import { fabricById } from './fabrics.js';
-import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, TOOLS, touch, applyScene, pickFabric, applyFabric, applyEnv, applyCondition, randomise, buildLook, params, restore, saveState, loadState, encode, decode } from './ui/settings.js';
+import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, LIQUID_KEYS, LIQUIDS, TOOLS, touch, applyScene, pickFabric, applyFabric, applyEnv, applyCondition, applyLiquid, randomise, buildLook, params, restore, saveState, loadState, encode, decode } from './ui/settings.js';
 import { Panel, h } from './ui/panel.js';
 import { OrbitCamera } from './ui/camera.js';
 import { Tools } from './ui/tools.js';
@@ -13,14 +13,14 @@ import { clamp } from './math.js';
 const $ = (id) => document.getElementById(id);
 const app = $('app'), stage = $('stage'), canvas = $('view');
 const phone = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
-const PHYS = new Set(PHYS_KEYS), LOOK = new Set([...LOOK_KEYS, 'printWhole']), LIGHT = new Set(LIGHT_KEYS);
+const PHYS = new Set(PHYS_KEYS), LOOK = new Set([...LOOK_KEYS, 'printWhole']), LIGHT = new Set(LIGHT_KEYS), LIQUID = new Set(LIQUID_KEYS);
 
 const camera = new OrbitCamera();
 let renderer, panel, tools, host;
-let mesh = { P: null, tri: null, nt: 0, pins: [] }, current = null, spare = null;       // `current` is on screen, `spare` goes back to the solver
-let busy = false, loading = true, force = false, acc = 0, dirty = true, paramsDirty = true, lookDirty = true, lightDirty = true;
+let mesh = { P: null, tri: null, nt: 0, pins: [] }, current = null, spare = null, spareWater = null;       // `current` is on screen, `spare` goes back to the solver
+let busy = false, loading = true, force = false, acc = 0, dirty = true, paramsDirty = true, lookDirty = true, lightDirty = true, liquidDirty = true;
 let stats = null, simMs = 0, undoCount = 0;
-let autoRes = phone ? 80 : 128, probed = false;
+const auto = { dry: phone ? 80 : 128, wet: phone ? 80 : 128 }, probed = {};      // mesh resolution picked for this processor, with and without water
 let photo = false, photoDone = 0, uploaded = null, saveSoon = 0;
 
 // ------------------------------------------------------------------ solver
@@ -55,6 +55,7 @@ function receive(m) {
       if (m.pins) mesh.pins = m.pins;
       renderer.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box, m.spacing);
       mesh.P = f; renderer.moveSolids(m.tr);
+      if (m.water) { renderer.setWater(m.water); spareWater = m.water.buf; }
       if (current) spare = current;
       current = m.buf;
       if (m.stats.steps) simMs += (m.stats.ms / m.stats.steps - simMs) * 0.1;
@@ -64,10 +65,11 @@ function receive(m) {
     }
     case 'loaded':
       // On the first load, lower the mesh resolution if this processor cannot keep up.
-      if (S.res === 'auto' && !probed) {
-        probed = true;
-        const fit = Math.round((m.res * Math.sqrt(clamp(8.5 / m.ms, 0.12, 1.6))) / 8) * 8, want = clamp(fit, 56, phone ? 104 : 144);
-        if (want < m.res * 0.93 || want > m.res * 1.1) { autoRes = want; startScene(false); break; }
+      if (S.res === 'auto' && !probed[kind()]) {
+        const k = kind(), wet = k === 'wet'; probed[k] = true;
+        const fit = Math.round((m.res * Math.sqrt(clamp((wet ? 13 : 8.5) / m.ms, 0.12, 1.6))) / 8) * 8, want = clamp(fit, wet ? 72 : 56, phone ? 104 : wet ? 128 : 144);
+        if (!probed[wet ? 'dry' : 'wet']) auto[wet ? 'dry' : 'wet'] = Math.min(auto.dry, want + (wet ? 24 : 0));
+        if (want < m.res * 0.93 || want > m.res * 1.1) { auto[k] = want; startScene(false); break; }
       }
       simMs = m.ms; loading = false; acc = 0; $('loading').classList.add('done'); wake(); break;
     case 'idle': busy = false; force = false; break;
@@ -78,13 +80,15 @@ function receive(m) {
 const send = (m, t) => { host(m, t); if (m.type !== 'params') force = true; wake(); };
 const wake = () => { dirty = true; };
 
+const kind = () => (sceneById(S.scene).wet ? 'wet' : 'dry');
+const titleOf = () => { const c = sceneById(S.scene), f = fabricById(S.fabric).name.toLowerCase(), l = LIQUIDS.find((x) => x.id === S.liquid).name.toLowerCase(); return `${c.name}, ${!c.wet ? f : c.dry ? l : `${f} and ${l}`}`; };
 function startScene(snap) {
   const c = sceneById(S.scene);
   loading = true; mesh.pins = []; stats = null; renderer.samples = 0;
   if (snap !== undefined) camera.set(c.cam, snap);
   paramsDirty = false;
-  host({ type: 'load', scene: c.id, res: S.res === 'auto' ? autoRes : S.res, params: params(), warm: 6 });
-  $('subtitle').textContent = `${c.name}, ${fabricById(S.fabric).name.toLowerCase()}`;
+  host({ type: 'load', scene: c.id, res: S.res === 'auto' ? auto[kind()] : S.res, detail: +S.waterDetail || 1, params: params(), warm: 6 });
+  $('subtitle').textContent = titleOf();
 }
 
 // ---------------------------------------------------------------- settings
@@ -92,7 +96,9 @@ function changed(k) {
   if (PHYS.has(k) || k.startsWith('wind')) paramsDirty = true;
   if (LOOK.has(k)) lookDirty = true;
   if (LIGHT.has(k)) lightDirty = true;
-  if (k === 'res') startScene();
+  if (LIQUID.has(k)) liquidDirty = lookDirty = true;
+  if (k === 'res' || k === 'waterDetail') startScene();
+  if (k === 'waterLevel') { clearTimeout(refillT); refillT = setTimeout(startScene, 260); }
   if (k === 'quality') { scaler.reset(); applyQuality(); }
   if (k === 'renderScale' || k === 'autoScale') { scaler.reset(); resize(); }
   if (k === 'view' || k === 'strainMax') legend();
@@ -100,7 +106,8 @@ function changed(k) {
   if (k === 'photoSamples') photoDone = 0;
   renderer.samples = 0; persist(); wake();
 }
-function changedAll() { paramsDirty = lookDirty = lightDirty = true; renderer.samples = 0; applyQuality(); legend(); panel.sync(); setTool(S.tool, true); persist(); wake(); $('stats').hidden = !S.stats; $('subtitle').textContent = `${sceneById(S.scene).name}, ${fabricById(S.fabric).name.toLowerCase()}`; }
+let refillT = 0;
+function changedAll() { paramsDirty = lookDirty = lightDirty = liquidDirty = true; renderer.samples = 0; applyQuality(); legend(); panel.sync(); setTool(S.tool, true); persist(); wake(); $('stats').hidden = !S.stats; $('subtitle').textContent = titleOf(); }
 let persistT = 0;
 const persist = () => { clearTimeout(persistT); persistT = setTimeout(saveState, 400); };
 
@@ -125,6 +132,7 @@ const actions = {
   speed() { S.speed = SPEEDS[(SPEEDS.indexOf(S.speed) + 1) % SPEEDS.length]; syncTransport(); },
   reset() { startScene(); },
   undo() { if (undoCount) send({ type: 'undo' }); },
+  drain() { send({ type: 'drain' }); },
   unpinAll() { send({ type: 'unpinAll' }); },
   view() { S.view = String((+S.view + 1) % 4); changed('view'); panel.sync(); hint(['Rendered', 'Stretch map', 'Wireframe', 'Clay'][+S.view], 1400); },
   resetFabric() { applyFabric(S.fabric); changedAll(); },
@@ -228,8 +236,8 @@ function resize() {
 // --------------------------------------------------------------- main loop
 function tick(steps) {
   if (paramsDirty) { paramsDirty = false; host({ type: 'params', params: params() }); }
-  const buf = spare; spare = null; busy = true;
-  host({ type: 'tick', steps, dt: S.speed / 60, buf, force: force || steps === 0 }, buf ? [buf] : []);
+  const buf = spare, wbuf = spareWater; spare = spareWater = null; busy = true;
+  host({ type: 'tick', steps, dt: S.speed / 60, buf, wbuf, force: force || steps === 0 }, [buf, wbuf].filter(Boolean));
 }
 
 let last = 0, avgMs = 16.7, fps = 60, statT = 0;
@@ -251,6 +259,7 @@ function loop(now) {
   if (moving) { renderer.samples = 0; dirty = true; }
   if (lightDirty) { lightDirty = false; renderer.setLighting(Object.fromEntries(LIGHT_KEYS.map((k) => [k, S[k]]))); dirty = true; }
   if (lookDirty) { lookDirty = false; renderer.setFabric(buildLook()); dirty = true; }
+  if (liquidDirty) { liquidDirty = false; renderer.setLiquid(Object.fromEntries(LIQUID_KEYS.map((k) => [k, S[k]]))); dirty = true; }
   if (photo && renderer.samples < +S.photoSamples) dirty = true;
 
   if (dirty && current) {
@@ -267,8 +276,9 @@ function loop(now) {
   if (photo && photoDone !== renderer.samples) { photoDone = renderer.samples; $('photofill').style.width = `${(photoDone / +S.photoSamples) * 100}%`; $('phototext').textContent = photoDone >= +S.photoSamples ? 'Finished' : `${photoDone} of ${S.photoSamples}`; }
   if (stats && now - statT > 250) {
     statT = now; const s = stats, slow = !S.paused && simMs > 17 ? `, ${Math.round((1670 / simMs))}% speed` : '';
-const wide = innerWidth > 820, pieces = `${s.pieces} piece${s.pieces === 1 ? '' : 's'}`;
-    $('stats').textContent = wide ? `${Math.round(fps)} fps, solver ${simMs.toFixed(1)} ms${slow}\n${s.nv.toLocaleString('en')} points, ${pieces}` : `${Math.round(fps)} fps\n${pieces}`;
+    const wide = innerWidth > 820, num = (v) => v.toLocaleString('en'), pieces = s.nv ? [`${s.pieces} piece${s.pieces === 1 ? '' : 's'}`] : [];
+    const parts = wide ? [...(s.nv ? [`${num(s.nv)} points`] : []), ...pieces, ...(s.water ? [`${num(s.water)} drops`] : [])] : pieces;
+    $('stats').textContent = `${Math.round(fps)} fps${wide ? `, solver ${simMs.toFixed(1)} ms${slow}` : ''}\n${parts.join(', ')}`;
   }
 }
 
@@ -300,7 +310,7 @@ function start() {
   panel = new Panel($('panel'), $('tools'), {
     change: changed, action: (n, a) => actions[n](a), image: useImage,
     scene(id) { applyScene(id); changedAll(); startScene(false); if (innerWidth > 820) hint(TOOLS.find((t) => t.id === S.tool).hint, 3800); },
-    fabric(id) { pickFabric(id); changedAll(); }, env(id) { applyEnv(id); changedAll(); }, condition(c) { applyCondition(c); changedAll(); },
+    fabric(id) { pickFabric(id); changedAll(); }, env(id) { applyEnv(id); changedAll(); }, condition(c) { applyCondition(c); changedAll(); }, liquid(id) { applyLiquid(id); changedAll(); },
     preset(d) { restore(d); changedAll(); startScene(false); },
   });
   buildTransport();
@@ -315,7 +325,7 @@ function start() {
   addEventListener('drop', (e) => { e.preventDefault(); const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/')); if (f) useImage(f); });
   document.addEventListener('visibilitychange', () => { last = performance.now(); acc = 0; });
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); renderer.lost = true; });
-  canvas.addEventListener('webglcontextrestored', () => { setup(); if (uploaded) renderer.setPrintImage(uploaded); vw = 0; current = spare = null; changedAll(); startScene(); });
+  canvas.addEventListener('webglcontextrestored', () => { setup(); if (uploaded) renderer.setPrintImage(uploaded); vw = 0; current = spare = spareWater = null; changedAll(); startScene(); });
   resize();
   host = connect(receive); host({ type: 'init' });
   requestAnimationFrame((t) => { last = t; loop(t); });

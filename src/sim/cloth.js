@@ -10,7 +10,7 @@ const PR = ['gravity', 'substeps', 'density', 'kWarp', 'kWeft', 'kShear', 'kBend
   'blowDZ', 'blowSpeed', 'stretchDamp'];
 const PI_ = Object.fromEntries(PR.map((k, i) => [k, i]));
 // Mirrors the WP_* enum in water.c.
-const WP = ['spacing', 'viscosity', 'tension', 'waterWeight', 'seep', 'absorb', 'dryTime', 'clothDrag', 'pushX', 'pushZ', 'budget', 'floorLife', 'reach', 'pump', 'soak', 'foamRate', 'wallDrag'];
+const WP = ['spacing', 'viscosity', 'tension', 'waterWeight', 'seep', 'absorb', 'dryTime', 'clothDrag', 'pushX', 'pushZ', 'budget', 'floorLife', 'reach', 'pump', 'soak', 'foamRate', 'wallDrag', 'cling'];
 const WI = Object.fromEntries(WP.map((k, i) => [k, i]));
 const EMITTERS = 4, POUR = 3;       // the last emitter belongs to the pour tool
 
@@ -30,7 +30,7 @@ export const DEFAULTS = {
   windSpeed: 0, windDir: 0, windLift: 0, gust: 0.5, turb: 0, turbScale: 0.6, cd: 1.3, cf: 0.05, friction: 0.45, selfCollision: true,
   selfThick: 0.006, selfFric: 0.35, thick: 0.004, tear: false, tearLimit: 0.25, tearRate: 24, plastic: 0, yield: 0.5, lra: true,
   floor: true, floorFriction: 0.5, compress: 12, vmax: 14, stretchDamp: 0,
-  waterLevel: 1, viscosity: 1.2, tension: 20, waterWeight: 1, seep: 0, absorb: 3, dryTime: 30, clothDrag: 0.25, wallDrag: 0, soak: 1.2, foamRate: 6,
+  waterLevel: 1, viscosity: 1.2, tension: 20, waterWeight: 1, seep: 0, absorb: 3, dryTime: 30, clothDrag: 0.25, cling: 0.3, wallDrag: 0, soak: 1.2, foamRate: 6,
   waves: 0, wavePeriod: 1.3, flow: 1, floorLife: 6,
 };
 

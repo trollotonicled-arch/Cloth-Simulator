@@ -70,7 +70,7 @@ export class Tools {
 
   move(e) {
     const p = this.local(e);
-    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (['punch', 'pin', 'ball', 'blow'].includes(S.tool)) this.app.wake(); return; }
+    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (['punch', 'pin', 'ball', 'blow', 'pour'].includes(S.tool)) this.app.wake(); return; }
     this.pointers.set(e.pointerId, p); this.hover = p;
     const c = this.app.camera, dx = p[0] - (this.last?.[0] ?? p[0]), dy = p[1] - (this.last?.[1] ?? p[1]);
     switch (this.mode) {
@@ -86,6 +86,7 @@ export class Tools {
       case 'cut': for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) this.slice(this.local(q)); break;
       case 'line': this.lineEnd = p; break;
       case 'blow': this.puff(p); break;
+      case 'pour': this.stream(p); break;
       default: break;
     }
     this.last = p; this.app.wake();
@@ -104,6 +105,7 @@ export class Tools {
   cancel() {
     if (this.mode === 'grab') this.app.send({ type: 'drop' });
     if (this.mode === 'blow') this.app.send({ type: 'blow', on: false });
+    if (this.mode === 'pour') this.app.send({ type: 'pour', on: false });
     if (this.mode === 'cut') this.app.send({ type: 'cutEnd' });
     this.mode = null; this.lineStart = this.cutLast = null;
   }
@@ -149,6 +151,16 @@ export class Tools {
   pin(p) { const q = this.pick(p); if (q) this.app.send({ type: 'pin', p: q.p, r: S.pinSize, mode: 0 }); else this.mode = 'orbit'; }
   blow(p) { this.mode = 'blow'; this.puff(p); }
   puff(p) { this.app.send({ type: 'blow', on: true, o: this.app.camera.eye, d: this.ray(p), speed: S.blowPower }); }
+  pour(p) { this.mode = 'pour'; const q = this.pick(p); this.depth = q ? this.app.camera.depth(q.p) : this.app.camera.depth(this.app.camera.now.target); this.stream(p); }
+  // Follows the pointer at the depth where the stream started, so that crossing an edge does not make it jump.
+  stream(p) {
+    const c = this.app.camera, at = this.atDepth(p, this.depth), r = S.pourSize; let pos, dir;
+    if (S.pourFrom === 'hose') {
+      const eye = c.eye, side = scale(c.axes()[1], -0.16), from = add(add(eye, scale(this.ray(p), Math.min(0.5, c.now.dist * 0.3))), side), v = sub(at, from), t = Math.hypot(...v) / S.pourSpeed;
+      v[1] += Math.min(0.5 * S.gravity * t * t, Math.hypot(...v)); pos = from; dir = normalize(v);
+    } else { pos = [at[0], Math.max(at[1], r + 0.02) + 0.3, at[2]]; dir = [0, -1, 0]; }
+    this.app.send({ type: 'pour', on: true, pos, dir, r, speed: S.pourSpeed });
+  }
   ball(p) {
     const c = this.app.camera, d = this.ray(p), q = this.pick(p), eye = c.eye, start = add(eye, scale(d, Math.min(0.35 + S.ballSize, c.now.dist * 0.3)));
     // aim up a little, so that gravity brings the ball onto the spot that was clicked
@@ -175,10 +187,11 @@ export class Tools {
     const p = this.hover;
     if (p && S.tool === 'punch' && (!this.mode || this.mode === 'punch')) { const s = this.punchShape(p); g.globalAlpha = s.hit ? 1 : 0.35; dash(() => { g.beginPath(); s.pts.forEach((q, i) => (i ? g.lineTo(...q) : g.moveTo(...q))); }); g.globalAlpha = 1; }
     if (p && this.mode === 'blow') { const r = 16 + ((now / 14) % 26); g.strokeStyle = `rgba(255,255,255,${0.7 * (1 - (r - 16) / 26)})`; g.lineWidth = 1.5; g.beginPath(); g.arc(...p, r, 0, TAU); g.stroke(); }
+    if (p && this.mode === 'pour') { g.strokeStyle = 'rgba(150,215,235,.85)'; g.lineWidth = 1.5; for (let i = 0; i < 2; i++) { const k = ((now / 700) + i * 0.5) % 1; g.globalAlpha = 1 - k; g.beginPath(); g.ellipse(p[0], p[1], 6 + k * 18, 3 + k * 8, 0, 0, TAU); g.stroke(); } g.globalAlpha = 1; }
     if (S.tool === 'pin') {
       const m = this.app.mesh(), pins = m.pins || [], n = Math.max(1, Math.ceil(pins.length / 260)); g.fillStyle = '#ff6a4d'; g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1;
       for (let i = 0; i < pins.length; i += n) { const o = pins[i] * 4, q = m.P && this.app.camera.project([m.P[o], m.P[o + 1], m.P[o + 2]]); if (q) { g.beginPath(); g.arc(((q[0] + 1) / 2) * this.w, ((1 - q[1]) / 2) * this.h, 3, 0, TAU); g.fill(); g.stroke(); } }
     }
-    return this.trail.length > 0 || this.mode === 'blow';
+    return this.trail.length > 0 || this.mode === 'blow' || this.mode === 'pour';
   }
 }

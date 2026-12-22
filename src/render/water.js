@@ -5,7 +5,7 @@ import { basis, normalize, cross, sub } from '../math.js';
 
 const PW = 1024, LEVELS = 8;
 const TIERS = {
-  low: { cell: 0.86, cells: 0.5e6, grid: 128, map: 512, LOOK: 9, MARCH: 48, DEEP: 44, STEP: '2.0', BOUNCES: 2, span: 6, blur: 1 },
+  low: { cell: 0.86, cells: 0.5e6, grid: 128, map: 512, LOOK: 9, MARCH: 48, DEEP: 44, STEP: '2.0', BOUNCES: 3, span: 6, blur: 1 },
   medium: { cell: 0.74, cells: 1.0e6, grid: 192, map: 768, LOOK: 12, MARCH: 64, DEEP: 64, STEP: '1.6', BOUNCES: 3, span: 5, blur: 2 },
   high: { cell: 0.64, cells: 2.0e6, grid: 256, map: 1024, LOOK: 16, MARCH: 80, DEEP: 96, STEP: '1.25', BOUNCES: 4, span: 4, blur: 2 },
   ultra: { cell: 0.56, cells: 3.2e6, grid: 384, map: 1536, LOOK: 20, MARCH: 110, DEEP: 140, STEP: '1.0', BOUNCES: 5, span: 4, blur: 2 },
@@ -121,6 +121,8 @@ export class Water {
     const soft = r.wasPhoto ? 0 : (r.keyTan * 0.12) / R, texel = Math.max(out[2], out[3]) * 2 / M;
     this.cau = { uCauOn: this.look.caustics, uCauRect: [out[0], out[1], 1 / out[2], 1 / out[3]], uCauLod: Math.max(Math.log2(Math.max(soft / texel, 1)), 0.6), uCauSoft: soft / Math.max(out[2], out[3]) };
   }
+  // Colour that the liquid gives to soaked cloth: a few millimetres of it, seen twice.
+  stain() { const L = this.look; return L ? { uStain: [...L.absorb.map((a) => Math.exp(-a * 0.007)), 1 - Math.exp(-L.cloud * 0.004)], uStainCol: L.scatter } : { uStain: [1, 1, 1, 0], uStainCol: [1, 1, 1] }; }
   shadeUniforms() { return this.cau || { uCauOn: 0 }; }
   get causticTex() { return this.cau ? this.tCau : this.r.textiles.white; }
 

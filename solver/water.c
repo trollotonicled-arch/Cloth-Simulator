@@ -41,7 +41,7 @@ static int wetCloth;             // 1: some vertex is wet, 2: water rests on the
 
 enum {
   WP_SPACING = 0, WP_VISC, WP_COHESION, WP_WEIGHT, WP_SEEP, WP_ABSORB, WP_DRY, WP_GRIP, WP_PUSHX, WP_PUSHZ,
-  WP_BUDGET, WP_FLOORLIFE, WP_REACH, WP_PUMP, WP_SOAK, WP_FOAM, WP_WALLGRIP, WP_COUNT = 32
+  WP_BUDGET, WP_FLOORLIFE, WP_REACH, WP_PUMP, WP_SOAK, WP_FOAM, WP_WALLGRIP, WP_CLING, WP_COUNT = 32
 };
 static float WP[WP_COUNT];
 static float TK[8];              // on, x0, y0, z0, x1, rim, z1, wall thickness
@@ -66,7 +66,7 @@ EXPORT(getNFC) int getNFC(void) { return nFC; }
 EXPORT(waterReset) void waterReset(void) {
   nF = nFC = nFTT = 0; rndState = 0x9E3779B1u; wetCloth = 0;
   fD = f_max(WP[WP_SPACING], 0.006f); fH = 1.8f * fD; fIH = 1.0f / fH; fIH2 = fIH * fIH; fRC = 0.5f * fD;
-  fRho0 = 3.25f;                 // kernel sum of a settled block, so that poured volume is kept
+  fRho0 = 3.45f;                 // kernel sum of a settled block, so that poured volume is kept
   for (int i = 0; i < MAXV + 16; i++) { WT[i] = WA[i] = WB[i] = 0; GS[i] = 1; WC[i] = 0; }
   for (int e = 0; e < MAXEMIT; e++) EMT[e][9] = EMT[e][11] = 0;
   for (int i = MAXF; i < MAXF + 16; i++) { FP[i].x = 1e4f; FP[i].y = 1e4f; FP[i].z = 1e4f; FP[i].w = 0; FB[i] = FP[i]; FB[i].w = 0; FV[i].x = FV[i].y = FV[i].z = FV[i].w = 0; }
@@ -352,6 +352,7 @@ static void waterSolids(float dt) {
     int k = FCI[i];
     if (k >= 0) {
       vec3 n; float d = colliderDist(i, &n) - rc;
+      if (d > 0 && d < rc * 0.9f) { float c = f_min(WP[WP_CLING] * 50.0f * dt * dt, d * 0.2f); FP[i].x -= n.x * c; FP[i].y -= n.y * c; FP[i].z -= n.z * c; }
       if (d < 0) {
         FP[i].x -= n.x * d; FP[i].y -= n.y * d; FP[i].z -= n.z * d;
         vec3 rel = v3(FP[i].x - cPos[k][0], FP[i].y - cPos[k][1], FP[i].z - cPos[k][2]);
@@ -552,7 +553,7 @@ static void entrain(float h) {
 }
 
 static void solveWaterCloth(float h) {
-  float out = 0.3f * h, rc = fRC, wp = 1.0f / (1000.0f * fD * fD * fD * f_max(WP[WP_WEIGHT], 0.01f)), grip = f_min(0.02f + WP[WP_GRIP] * 0.3f, 0.6f), lim = fD * 0.6f;
+  float out = 0.3f * h, rc = fRC, wp = 1.0f / (1000.0f * fD * fD * fD * f_max(WP[WP_WEIGHT], 0.01f)), grip = f_min(0.02f + WP[WP_GRIP] * 0.3f, 0.6f), lim = fD * 0.6f, cling = WP[WP_CLING] * 80.0f * h * h, reach = cling > 0 ? rc * 1.9f : rc;
   for (int k = 0; k < nFTT; k++) {
     int under = FTT[k] >> 30, t = FTT[k] & 0x3fffffff, ia = TR[t * 3], ib = TR[t * 3 + 1], ic = TR[t * 3 + 2];
     vec3 a = v3(P[ia].x, P[ia].y, P[ia].z), b = v3(P[ib].x, P[ib].y, P[ib].z), c = v3(P[ic].x, P[ic].y, P[ic].z);
@@ -563,11 +564,17 @@ static void solveWaterCloth(float h) {
     for (int q = FTS[k]; q < FTS[k + 1]; q++) {
       int i = FCp[q] & 0x3fffffff; float side = FCp[q] >> 30 ? -1.0f : 1.0f;
       float d = dot3(vsub(vl(FP + i), va), vn) * side;
-      if (d >= rc || d < -2.5f * rc) continue;
+      if (d >= reach || d < -2.5f * rc) continue;
       vec3 p = v3(FP[i].x, FP[i].y, FP[i].z); float u, w;
       closestOnTri(p, a, b, c, &u, &w);
       float o = 1 - u - w;
       vec3 r = sub3(p, add3(add3(mul3(a, o), mul3(b, u)), mul3(c, w))), dir; float dist2 = d3(r, r), dist;
+      if (d >= rc) {      // just off the cloth: adhesion draws it back, so that water runs along the threads
+        if (o < 0.01f || u < 0.01f || w < 0.01f) continue;
+        v128_t D = vmul(vn, vsplat(side * f_min(cling, (d - rc) * 0.2f) / (wp + o * o * wa + u * u * wb + w * w * wc)));
+        vs(FP + i, vsub(vl(FP + i), vmul(D, vsplat(wp)))); vs(P + ia, vadd(vl(P + ia), vmul(D, vsplat(o * wa)))); vs(P + ib, vadd(vl(P + ib), vmul(D, vsplat(u * wb)))); vs(P + ic, vadd(vl(P + ic), vmul(D, vsplat(w * wc))));
+        continue;
+      }
       if (o > 0 && u > 0 && w > 0) { dir = mul3(n, side); dist = d; }
       else {
         if (dist2 >= rc * rc) continue;

@@ -25,14 +25,23 @@ def clothe(v, F, joint, arm, female):
     hip, knee, sh = joint('upperleg01.L'), joint('lowerleg01.L'), joint('upperarm01.L'); x, y, z = np.abs(v[:, 0]), v[:, 1], v[:, 2]; k = hip[1] / 0.97
     leg = knee - hip; L = np.linalg.norm(leg); down = ((x - hip[0]) * leg[0] + (y - hip[1]) * leg[1]) / L
     d = np.minimum(hip[1] + 0.088 * k - y, L * 0.42 - down)                      # shorts, cut square to the leg
-    if female:                                                                    # and a sports top with a round neck
-        neck = (np.hypot(x / 0.080, (y - sh[1] - 0.062) / 0.098) - 1) * 0.085; top = np.minimum(np.minimum(y - sh[1] + 0.232, neck), sh[0] - 0.022 + np.clip(sh[1] - 0.05 - y, 0, 0.1) * 1.2 - x + np.clip(sh[1] - 0.12 - y, 0, 1))
+    if female:                                                                    # and a tank top with a high round neck that reaches the shorts
+        neck = (np.hypot(x / 0.074, (y - sh[1] - 0.066) / 0.074) - 1) * 0.075; top = np.minimum(np.minimum(y - hip[1], neck), sh[0] - 0.012 + np.clip(sh[1] - 0.05 - y, 0, 0.1) * 1.2 - x + np.clip(sh[1] - 0.12 - y, 0, 1))
         d = np.maximum(d, np.minimum(top, sh[1] + 0.06 - y))
     d = np.minimum(d, (0.45 - arm) * 0.09); A = neighbours(F, len(v)); u = v.copy(); w = np.clip(d / 0.015 + 0.8, 0, 1)[:, None]
     for _ in range(40): u = u + (A @ u - u) * 0.6 * w
     # smoothing shrinks: give the girth back, but not the small shapes the fabric spans
     N = normals(u, F); lift = np.einsum('ij,ij->i', v - u, N)
-    for _ in range(22 if female else 9): lift = A @ lift
+    for _ in range(9): lift = A @ lift
+    if female:      # the top is a firm knit that spans the chest: average over real distance, not over the uneven mesh
+        i = np.flatnonzero((d > -0.01) & (y > hip[1] + 0.10) & (arm < 0.4)); u = u + N * lift[:, None]; lift = np.zeros(len(v)); g = np.clip(d[i] / 0.02 + 0.4, 0, 1)[:, None]
+        for sigma in (0.024, 0.024, 0.02):
+            S, SN = surface(u, F, 0.006); N = normals(u, F); t = cKDTree(S); near = t.query_ball_point(u[i], 2.4 * sigma); q = u[i].copy()
+            for k, (j, js) in enumerate(zip(i, near)):
+                js = np.array(js); f = SN[js] @ N[j]; wt = np.exp(-((S[js] - u[j]) ** 2).sum(1) / (2 * sigma * sigma)) * np.clip(f * 1.5, 0, 1); q[k] = (S[js] * wt[:, None]).sum(0) / max(wt.sum(), 1e-9) if wt.sum() > 1e-6 else u[j]
+            u[i] += (q - u[i]) * g
+        N = normals(u, F); S, SN = surface(v, F, 0.006); t = cKDTree(u[i]); e = np.einsum('ij,ij->i', v[i] - u[i], N[i]); near = t.query_ball_point(u[i], 0.09); a = np.zeros(len(v)); np.add.at(a, F.ravel(), np.repeat(np.linalg.norm(np.cross(v[F[:, 1]] - v[F[:, 0]], v[F[:, 2]] - v[F[:, 0]]), axis=1), 3)); a = a[i]
+        for k, js in enumerate(near): js = np.array(js); wt = a[js] * np.exp(-((u[i][js] - u[i[k]]) ** 2).sum(1) / (2 * 0.038 ** 2)) * np.clip(N[i][js] @ N[i[k]], 0, 1); lift[i[k]] = (e[js] * wt).sum() / wt.sum() * g[k, 0]
     u = u + N * ((lift + 0.0035 + 0.0012 * np.clip(d / 0.004 + 0.5, 0, 1)) * w[:, 0])[:, None]
     return np.clip(d, -0.06, 0.06), u
 

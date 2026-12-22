@@ -77,10 +77,12 @@ class Pack:
         a = np.asarray(a); shape = list(a.shape)
         if scale: a = np.round(a / scale)
         big = a.dtype.kind == 'f' and np.abs(a).max() > 127 or a.dtype.kind in 'iu' and a.max(initial=0) > 255; t = np.uint16 if big else np.uint8; a = a.astype(np.int64)
+        if a.max(initial=0) >= 1 << 8 * t().itemsize or a.min(initial=0) < 0: raise ValueError(name + ' does not fit')
         if pred == 'step': d = a.reshape(-1, shape[-1]) if len(shape) > 1 else a.reshape(-1, 1); d = np.diff(d, axis=0, prepend=0).T.reshape(-1)
         elif pred == 'plane': b = np.pad(a, ((1, 0), (1, 0), (1, 0))); d = (b[1:, 1:, 1:] - b[1:, :-1, 1:] - b[1:, 1:, :-1] + b[1:, :-1, :-1]).reshape(-1)
         elif pred == 'row': b = np.pad(a, ((0, 0), (1, 0), (0, 0))); d = (b[:, 1:] - b[:, :-1]).reshape(-1)
         else: d = a.reshape(-1)
+        half = 1 << 8 * t().itemsize - 1; d = (d + half) % (2 * half) - half     # differences wrap around, so any jump fits
         if pred in ('step', 'plane'): d = np.where(d < 0, -2 * d - 1, 2 * d)     # small steps of either sign become small numbers
         d = d.astype(t); by = d.view(np.uint8).reshape(-1, d.itemsize).T.tobytes()
         s.dir.append({'n': name, 's': shape, 'w': d.itemsize, 'p': pred, **({'q': scale} if scale else {})}); s.raw.append(by); print('  %-14s %9d bytes, %7d deflated' % (name, len(by), len(zlib.compress(by, 9))))
@@ -183,7 +185,7 @@ def main():
     D = [pickle.load(open(os.path.join(WORK, s + '.pkl'), 'rb')) for s in PP.SEXES]; p = PP.people(MH); nb = p['nbody']; K = Pack(); m = D[0]
     # skin: render vertices are unique (position, texture) pairs
     f = p['faces']; tri = np.concatenate([f[:, [0, 1, 2]], f[:, [0, 2, 3]]]).reshape(-1, 2); u, inv = np.unique(tri, axis=0, return_inverse=True); order, F = first_use(inv.reshape(-1, 3), len(u)); u = u[order]
-    used, pf = first_use(u[:, 0][F], nb); at = np.full(nb, -1); at[used] = np.arange(len(used)); Q = 2e-5; org = np.array([-0.6, -0.05, -0.4]); wi, wv = top4(p['weights'][:nb][used])
+    used, pf = first_use(u[:, 0][F], nb); at = np.full(nb, -1); at[used] = np.arange(len(used)); Q = 3e-5; org = np.array([-0.6, -0.05, -0.4]); wi, wv = top4(p['weights'][:nb][used])
     # clothed surfaces only: the shape underneath stays out of the asset
     K.add('skin.at', at[u[:, 0]], pred='step'); K.add('skin.uv', np.clip(p['uv'][u[:, 1]], 0, 1), 1 / 16383, 'step'); K.add('skin.tri', F, pred='step'); K.add('skin.bone', wi); K.add('skin.weight', wv)
     for d, s in zip(D, 'mf'): K.add('skin.pos.' + s, d['body'][used] - org, Q, 'step'); K.add('skin.hem.' + s, np.round((d['hem'][used] + 0.06) / 0.12 * 255), pred='step')
@@ -225,7 +227,7 @@ def main():
     for d, s in zip(D, 'mf'):
         dim = d['dim']; K.add('vox.id.' + s, d['ids'].transpose(2, 1, 0), pred='row'); dep = np.clip(np.round((d['sdf'].transpose(2, 1, 0) + 0.02) / 0.0008), 0, 63); K.add('vox.depth.' + s, dep.astype(int), pred='plane')
         for k, n in enumerate(('bone', 'organ', 'muscle')): K.add(f'vox.{n}.{s}', np.round(d['occ'][k].transpose(2, 1, 0) * 15).astype(int), pred='row')
-        ves = d['vessels']; K.add('vessel.' + s, np.c_[ves[:, :3] - org, ves[:, 3]], 1e-4, 'step'); K.add('vessel.id.' + s, ves[:, 4].astype(int)); info[s] = {'lo': d['lo'].round(5).tolist(), 'dim': list(dim), 'head': d['head'].round(5).tolist(), 'tail': d['tail'].round(5).tolist()}
+        ves = d['vessels']; K.add('vessel.' + s, np.maximum(np.c_[ves[:, :3] - org, ves[:, 3]], 0), 1e-4, 'step'); K.add('vessel.id.' + s, ves[:, 4].astype(int)); info[s] = {'lo': d['lo'].round(5).tolist(), 'dim': list(dim), 'head': d['head'].round(5).tolist(), 'tail': d['tail'].round(5).tolist()}
         eye = proxy('eyes_high-poly', [d], p); e = eye['pos'][0]; info[s]['eye'] = [[*((e[e[:, 0] * x > 0].max(0) + e[e[:, 0] * x > 0].min(0)) / 2).round(5).tolist(), round(float(np.ptp(e[e[:, 0] * x > 0][:, 0]) / 2), 5)] for x in (1, -1)]
     K.save(OUT + '/body.bin', {'bones': PP.BONES, 'parent': p['parent'], 'morphs': names, 'count': count, 'parts': part, 'org': org.tolist(), 'vox': vol.VOX, 'body': info})
 

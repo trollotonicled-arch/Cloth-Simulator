@@ -21,6 +21,13 @@ export const ENVIRONMENTS = [
     floor: { kind: 2, color: [0.36, 0.23, 0.135], rough: 0.36, reflect: 1 }, back: { top: 0.42, low: 0.62, tint: [1.0, 0.94, 0.86], center: dir(150, 10) }, fade: 7, exposure: 1.05,
   },
   {
+    id: 'kitchen', name: 'Kitchen',
+    zenith: [0.36, 0.355, 0.345], horizon: [0.30, 0.285, 0.265], clouds: 0,
+    boxes: [[dir(-74, 26), 0.5, 0.62, [8.2, 8.9, 10.0], 0.08, 0, 1], [dir(20, 74), 0.5, 0.2, [5.6, 5.0, 4.2], 0.25], [dir(104, 22), 0.9, 0.7, [0.9, 0.82, 0.72], 0.5]],
+    key: { az: -52, el: 42, color: [1.0, 0.95, 0.87], power: 4.3, size: 6 },
+    floor: { kind: 5, color: [0.60, 0.585, 0.56], rough: 0.2, reflect: 1 }, back: { top: 0.34, low: 0.66, tint: [1.0, 0.965, 0.91], center: dir(160, 12) }, fade: 4.5, exposure: 0.74,
+  },
+  {
     id: 'day', name: 'Clear day',
     zenith: [0.20, 0.40, 0.86], horizon: [0.92, 1.05, 1.2], clouds: 0.8, glow: [1.5, 1.35, 1.1], boxes: [],
     key: { az: 42, el: 46, color: [1.0, 0.94, 0.84], power: 5.4, size: 0.9 },

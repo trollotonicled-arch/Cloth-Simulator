@@ -7,7 +7,7 @@ export function createProgram(gl, vs, fs, defines = {}, name = '') {
   const p = gl.createProgram(), v = sh(gl.VERTEX_SHADER, vs), f = sh(gl.FRAGMENT_SHADER, fs);
   gl.attachShader(p, v); gl.attachShader(p, f);
   gl.linkProgram(p);
-  const prog = { p, name, u: null, attached: false };
+  p.label = name; const prog = { p, name, u: null, attached: false };
   // Status is read lazily, so drivers may compile in parallel.
   prog.finish = () => {
     if (prog.u) return prog;

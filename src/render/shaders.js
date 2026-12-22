@@ -497,7 +497,7 @@ void main() {
 }`;
 
 const SURFACE = `
-// kind: 0 porcelain 1 marble 2 plaster 3 brass 4 steel 5 walnut 6 lacquer 7 linen 8 enamel 9 cutting board
+// kind: 0 porcelain 1 marble 2 plaster 3 brass 4 steel 5 walnut 6 lacquer 7 linen 8 enamel 9 cutting board 10 a glowing element
 void surface(int kind, vec3 o, vec3 on, vec3 tint, out vec3 base, out vec3 f0, out float rough, out float coat, out vec3 bump) {
   base = vec3(0.8); f0 = vec3(0.04); rough = 0.5; coat = 0.0; bump = vec3(0.0);
   if (kind == 0) { base = vec3(0.79, 0.77, 0.73); rough = 0.38; coat = 0.8; }
@@ -523,8 +523,8 @@ void surface(int kind, vec3 o, vec3 on, vec3 tint, out vec3 base, out vec3 f0, o
   }
   else if (kind == 8) { base = tint; rough = 0.34; coat = 0.7; }
   else if (kind == 9) {      // strips of maple glued side by side
-    float w = 0.034, i = floor(o.z / w), id = hash12(vec2(i, 3.0)); vec3 q = vec3(o.x * 9.0 + id * 31.0, o.y * 60.0, o.z * 90.0 + id * 7.0); float ring = fbm(q + vec3(0.0, fbm(q * 0.5) * 1.5, 0.0)), fine = vnoise(vec3(o.x * 40.0, o.y * 900.0, o.z * 1500.0)), seam = smoothstep(0.0007, 0.0002, abs(fract(o.z / w) - 0.5) * -w + 0.5 * w);
-    base = mix(vec3(0.50, 0.32, 0.17), vec3(0.66, 0.46, 0.27), ring * 0.8 + 0.45 * id - 0.1) * (0.92 + 0.14 * fine) * (1.0 - 0.35 * seam); rough = 0.5 + 0.12 * fine; coat = 0.12; bump = vec3(0.0, 0.0, (fine - 0.5) * 0.03);
+    float w = 0.034, i = floor(o.z / w), id = hash12(vec2(i, 3.0)); vec3 q = vec3(o.x * 9.0 + id * 31.0, o.y * 60.0, o.z * 90.0 + id * 7.0); float ring = fbm(q + vec3(0.0, fbm(q * 0.5) * 1.5, 0.0)), fine = vnoise(vec3(o.x * 40.0, o.y * 900.0, o.z * 1500.0)), seam = smoothstep(0.0011, 0.0, abs(fract(o.z / w) - 0.5) * -w + 0.5 * w);
+    base = mix(vec3(0.50, 0.32, 0.17), vec3(0.66, 0.46, 0.27), ring * 0.8 + 0.45 * id - 0.1) * (0.92 + 0.14 * fine) * (1.0 - 0.22 * seam); rough = 0.5 + 0.12 * fine; coat = 0.12; bump = vec3(0.0, 0.0, (fine - 0.5) * 0.03);
   }
   else if (kind == 7) { vec2 p = vec2(atan(o.z, o.x) * 90.0, o.y * 620.0); base = o.y > 1.612 || o.y < 0.88 ? vec3(0.07, 0.04, 0.025) : vec3(0.60, 0.53, 0.42) * (0.86 + 0.16 * sin(p.x * 6.2) * sin(p.y)); rough = 0.85; }
 }`;
@@ -559,7 +559,7 @@ void main() {
   float occ = sat(so / sw * 1.05); vec2 ab = envBRDF(rough, nv);
   spc += envSpec(R, rough) * occ * (f0 * ab.x + ab.y);
   if (coat > 0.0) { float fr = 0.04 + 0.96 * pow(1.0 - nv, 5.0); spc = spc * (1.0 - fr * coat) + envSpec(R, 0.08) * occ * fr * coat; dif *= 1.0 - fr * coat; }
-  frag = vec4(base * dif / PI + spc, 1.0);
+  frag = vec4(base * dif / PI + spc, 1.0); if (uKind == 10) frag.rgb += uTintC;
 }`;
 
 export const SOLID_DEPTH_VS = `
@@ -669,7 +669,7 @@ in vec3 vPos;
 uniform int uFloorKind; uniform vec3 uFloorCol; uniform float uFloorRough, uFade, uReflect;
 uniform sampler2D uMirror; uniform vec2 uInvRes; uniform float uMirrorLods;
 out vec4 frag;
-// 0 seamless paper, 1 concrete, 2 oak, 3 marble, 4 stone paving
+// 0 seamless paper, 1 concrete, 2 oak, 3 marble, 4 stone paving, 5 quartz worktop
 vec3 floorMat(vec2 p, float dist, out vec2 bump, out float rough) {
   bump = vec2(0.0); rough = uFloorRough; float fade = exp(-dist * 0.16);
   if (uFloorKind == 0) return uFloorCol * (0.985 + 0.03 * vnoise(vec3(p * 700.0, 0.0)) * fade);
@@ -694,6 +694,10 @@ vec3 floorMat(vec2 p, float dist, out vec2 bump, out float rough) {
     vec3 q = vec3((mod(t.x + t.y, 2.0) < 0.5 ? p : p.yx * vec2(-1.0, 1.0)) * 1.9 + id * 13.0, id * 5.0); q += 0.8 * vec3(fbm(q + 1.0), fbm(q + 5.0), 0.0);
     float v = abs(fbm(q) - 0.5) * 2.0, v2 = abs(fbm(q * 2.6 + 4.0) - 0.5) * 2.0, gap = smoothstep(0.0028, 0.0012, min(min(f.x, 0.9 - f.x), min(f.y, 0.9 - f.y)));
     return uFloorCol * (1.0 - 0.55 * exp(-v * 11.0) - 0.22 * exp(-v2 * 16.0)) * (1.0 - 0.5 * gap * fade);
+  }
+  if (uFloorKind == 5) {      // a worktop of quartz: fine grain, a few soft veins
+    vec3 q = vec3(p * 5.2, 4.0); q += 0.9 * vec3(fbm(q + 1.0), fbm(q + 5.0), 0.0); float v = abs(fbm(q) - 0.5) * 2.0, near = exp(-dist * 0.9), g = vnoise(vec3(p * 900.0, 1.0)), s = vnoise(vec3(p * 330.0, 9.0));
+    rough = uFloorRough + 0.05 * (g - 0.5) * near; return uFloorCol * (1.0 - 0.15 * exp(-v * 20.0)) * (0.955 + 0.05 * fbm(vec3(p * 14.0, 2.0)) + (0.09 * (g - 0.5) - 0.16 * smoothstep(0.80, 0.90, s)) * near);
   }
   vec2 g = p / vec2(0.62, 0.41); float r = floor(g.y); g.x += r * 0.5; vec2 id = floor(g), f = fract(g); float h = hash12(id);
   float m = min(min(f.x, 1.0 - f.x) * 0.62, min(f.y, 1.0 - f.y) * 0.41), gap = smoothstep(0.009, 0.004, m), a = fbm(vec3(p * 8.0, h * 7.0)), c = vnoise(vec3(p * 110.0, 1.0));

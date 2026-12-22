@@ -1,6 +1,7 @@
 // Message-driven simulation host. Identical whether it runs in a worker or on the main thread.
 import { ClothSim, SHEET_STRIDE } from './cloth.js';
 
+const UNDO = new Set(['cutting', 'slice', 'strike', 'serve', 'blend', 'rinse']);      // what a cook might want to take back
 export function createHost(post) {
   let sim = null, ready = null, sentTopo = -1, pinsDirty = true, wasWet = true, seq = 0, hits = 0;
   const pool = [], waterPool = []; let bodyWas = false, foodWas = false;
@@ -87,13 +88,14 @@ export function createHost(post) {
     pin: (m) => { sim.pin(m.p, m.r, m.mode); pinsDirty = true; }, unpinAll: () => { sim.unpinAll(); pinsDirty = true; },
     blow: (m) => sim.blow(m.on ? m : null),
     pour: (m) => sim.pour(m.on ? m : null),
-    food: (m) => sim.kitchen[m.act]?.(m), addFood: (m) => { sim.kitchen.add(m.food, m.pos, m); },
+    food: (m) => { if (UNDO.has(m.act) && !(m.act === 'blend' && !m.on)) sim.pushUndo(); sim.kitchen[m.act]?.(m); }, addFood: (m) => { sim.kitchen.add(m.food, m.pos, m); },
     ball: (m) => sim.throwBall(m.pos, m.vel, m.r, m.mass, m.mat),
   };
 
-  return async (m) => {
+  const run = async (m) => {
     if (m.type === 'init') { ready = ClothSim.create().then((s) => { sim = s; post({ type: 'ready', maxV: s.maxV }); }); return ready; }
     await ready;
     try { commands[m.type](m); } catch (e) { post({ type: 'error', message: String((e && e.stack) || e) }); }
   };
+  Object.defineProperty(run, 'sim', { get: () => sim }); return run;      // for the tests
 }

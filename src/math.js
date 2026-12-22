@@ -50,6 +50,7 @@ export function fromTRS(p, q, s = 1) {
 }
 
 export const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+export const linearToHex = (c) => `#${c.map((v) => { const s = Math.min(1, Math.max(0, v)); return Math.round(255 * (s <= 0.0031308 ? s * 12.92 : 1.055 * s ** (1 / 2.4) - 0.055)).toString(16).padStart(2, '0'); }).join('')}`;
 export function hexToLinear(h) {
   const n = parseInt(h.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => srgbToLinear(v / 255));

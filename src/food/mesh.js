@@ -17,6 +17,11 @@ export function bakeField(f, lo, hi, cells, pad = 2) {
   return { n, o, h, data };
 }
 
+// The same for a function that already is a distance.
+export function plainField(f, lo, hi, cells) {
+  const ext = lo.map((v, a) => hi[a] - v); let h = cbrt((ext[0] * ext[1] * ext[2]) / cells), n; for (;;) { n = ext.map((e) => ceil(e / h) + 5); if (n[0] * n[1] * n[2] <= cells) break; h *= 1.03; }
+  const o = lo.map((v, a) => (v + hi[a]) / 2 - ((n[a] - 1) * h) / 2), data = new Float32Array(n[0] * n[1] * n[2]); for (let z = 0, i = 0; z < n[2]; z++) for (let y = 0; y < n[1]; y++) for (let x = 0; x < n[0]; x++, i++) data[i] = f(o[0] + x * h, o[1] + y * h, o[2] + z * h); return { n, o, h, data };
+}
 export function meshField(f, lo, hi, cells) {
   const g = bakeField(f, lo, hi, cells), m = meshSDF(g), P = m.pos, N = m.nrm, e = g.h * 0.12;
   for (let i = 0; i < P.length; i += 3) {

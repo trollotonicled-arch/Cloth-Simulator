@@ -24,7 +24,7 @@ export class FoodView {
   }
 
   set(m) {
-    this.pasta.set(m?.pasta); if (!m) return this.clear(); const gl = this.gl; this.programs(); this.n = m.n;
+    this.pasta.set(m?.pasta); if (!m) return this.clear(); if (m.restart) this.clear(); const gl = this.gl; this.programs(); this.n = m.n;
     for (const k of m.kinds || []) this.kind(k);
     for (const i of m.gone || []) this.drop(i);
     for (const q of m.fresh || []) { this.drop(q.i); this.add(q); }

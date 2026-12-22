@@ -10,7 +10,7 @@ import { envById, envUniforms, keyDirection, DomeSampler } from './env.js';
 import { add, sub, scale, dot, cross, normalize, mul, perspective, lookAt, orthoLight, basis, fromTRS, hexToLinear } from '../math.js';
 
 const TEXW = 1024;
-const KINDS = { porcelain: 0, marble: 1, plaster: 2, brass: 3, steel: 4, walnut: 5, lacquer: 6, linen: 7, enamel: 8, board: 9 };
+const KINDS = { porcelain: 0, marble: 1, plaster: 2, brass: 3, steel: 4, walnut: 5, lacquer: 6, linen: 7, enamel: 8, board: 9, glow: 10 };
 const parked = (s) => s.pos[1] < -5;      // a tool that is put away waits far below the floor
 
 export const QUALITY = {

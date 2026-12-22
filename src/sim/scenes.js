@@ -5,6 +5,8 @@
 //   colliders shapes the solver sees and the renderer draws (ghost: true = draw only)
 //   animate   drives pin groups 1..7 and kinematic colliders over time
 
+import { foodScenes } from '../food/menu.js';
+
 const { PI, sin, cos, min, max, abs, floor, sqrt, hypot, atan2 } = Math;
 const axis = (x, y, z, a) => { const s = sin(a / 2); return [x * s, y * s, z * s, cos(a / 2)]; };
 // Lays an upright shape down along the horizontal direction (x, z).
@@ -466,6 +468,8 @@ export const SCENES = [
     person: { activity: 'stand' }, set: { bodySex: 'f', skinTone: 0.12, hairColor: '#8a5a2c', eyeColor: '#5b7f95', wearColor: '#3a5f8a' }, ball: { ballSize: 0.105, ballMass: 0.4, ballSpeed: 6 },
     build: () => ({ sheets: [], colliders: [], shots: [[1.2, 0.2, 1.25], [2.6, -0.5, 1.0], [4.2, 0.6, 1.3], [5.8, 0.0, 0.7]].map(([t, x, y], i) => ({ t, r: 0.105, mass: 0.4, pos: [x * 2, 1.3, 2.4], vel: [-x * 2 / 0.48, (y - 1.3) / 0.48 + 4.9 * 0.48, -5], mat: ['lacquer', 'brass', 'porcelain', 'steel'][i] })) }),
   },
+  // ---------------------------------------------------------------- kitchen
+  ...foodScenes({ box, capsule, cylinder }),
 ];
 
 export const sceneById = (id) => SCENES.find((s) => s.id === id) || SCENES[0];

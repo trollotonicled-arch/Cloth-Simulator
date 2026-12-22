@@ -35,7 +35,7 @@ static vec4 FM[MAXF + 16] A16;   // ln of the viscosity (Pa s), density relative
 static float PAINT[8][8];        // composition of what the emitters (0..3), fills (4) and spills (5) bring in
 static int paint = 4;
 static uint8_t FVE[MAXF + 16];   // 1 + the vessel whose wall is close by
-static float VGI[MAXVES][64];    // inner radius of a vessel over its height, 0 where it is closed
+    // inner radius of a vessel over its height, 0 where it is closed
 static float PST[MAXPC][4];      // colour of the liquid that a piece has been in, 0 while it is dry
 
 static int32_t FCp[MAXFC];       // particle, bit 30 set: on the back of the triangle
@@ -149,6 +149,8 @@ INLINE int inKeep(float x, float z) { float a = x - WP[WP_KEEPX], b = z - WP[WP_
 // How much water the vessel holds.
 EXPORT(waterKept) int waterKept(void) { int n = 0; for (int i = 0; i < nF; i++) n += FV[i].w >= 0 && inKeep(FP[i].x, FP[i].z); return n; }
 
+static int emitted[MAXEMIT];      // drops let out so far, for a measured pour
+EXPORT(getEmitted) int getEmitted(int e) { return emitted[e]; }
 static void emitWater(float dt, float h) {
   for (int e = 0; e < MAXEMIT; e++) {
     float *E = EMT[e];
@@ -169,7 +171,7 @@ static void emitWater(float dt, float h) {
         float sp = E[10];
         vec3 v = add3(mul3(d, E[8]), add3(mul3(a, (rnd() - 0.5f) * sp + x * sp * 4.0f), mul3(b, (rnd() - 0.5f) * sp + y * sp * 4.0f)));
         int at = -1;
-        if (waterAdd(p.x, p.y, p.z, v.x, v.y, v.z)) at = nF - 1;
+        if (waterAdd(p.x, p.y, p.z, v.x, v.y, v.z)) { at = nF - 1; emitted[e]++; }
         else if (WP[WP_PUMP] > 0.5f && nF > 64) {
           // the pump: draw the deepest of a few random particles from the tank
           int best = -1; float by = 1e9f;
@@ -369,9 +371,25 @@ static void waterViscosity(float dt) {
 
 // Neighbours trade what they are made of, faster where they slide past each other: a stirred drink evens out, a still
 // one keeps its layers. Every trade is symmetric, so nothing is gained or lost. Light liquids rise through heavy ones.
+static void layers(float dt) {
+  // Drops at rest are packed too tightly to slip past each other, so a light one under a heavy one changes places with it,
+  // as fast as a centimetre of it would rise: held back by inertia when thin and by friction when thick.
+  float g = PR[PR_GRAVITY]; if (g < 0.1f) return; static uint8_t moved[MAXF + 16]; for (int i = 0; i < nF; i++) moved[i] = 0;
+  for (int i = 0; i < nF; i++) {
+    if (moved[i] || FNN[i] < 6) continue; int best = -1; float most = 0.012f; const int32_t *L = FNB + i * NBMAX;
+    for (int k = 0, n = FNN[i] < NBMAX ? FNN[i] : NBMAX; k < n; k++) {
+      int j = L[k]; if (j >= nF || moved[j]) continue; float dy = FP[j].y - FP[i].y, dx = FP[j].x - FP[i].x, dz = FP[j].z - FP[i].z, d = FM[j].y - FM[i].y; if (dy < 0.35f * fD || dy > 1.6f * fD || dx * dx + dz * dz > dy * dy * 1.5f) continue;
+      if (d > most) { most = d; best = j; }
+    }
+    if (best < 0) continue; float mu = f_exp(f_max(FM[i].x, FM[best].x)), thin = f_sqrt(most * g * 0.01f), thick = most * 1000.0f * g * 1e-4f / (6.0f * mu), v = thin * thick / (thin + thick);
+    if (rnd() > f_min(v * dt / fD, 0.6f)) continue;
+    vec4 t = FK[i]; FK[i] = FK[best]; FK[best] = t; t = FM[i]; FM[i] = FM[best]; FM[best] = t; moved[i] = moved[best] = 1;
+  }
+}
+
 static void waterMix(float dt) {
   v128_t one = vsplat(1), zero = vsplat(0), ih2 = vsplat(fIH2), D0 = vsplat(dt * (0.05f + WP[WP_BLEND])), D1 = vsplat(dt * 0.55f / fD), cap = vsplat(0.5f);
-  float iw = 1.0f / 5.5f, g = PR[PR_GRAVITY] * dt; static vec4 T2[MAXF + 16] A16;
+  float iw = 1.0f / 5.5f, g = PR[PR_GRAVITY] * dt; static vec4 T2[MAXF + 16] A16; static float ease[MAXF + 16]; for (int i = 0; i < nF; i++) ease[i] = 1.0f / (1.0f + 2.0f * f_exp(FM[i].x));      // honey stays a thread for a while
   for (int i = 0; i < nF; i++) {
     v128_t px = vsplat(FP[i].x), py = vsplat(FP[i].y), pz = vsplat(FP[i].z), qx = vsplat(FV[i].x), qy = vsplat(FV[i].y), qz = vsplat(FV[i].z), oil = vsplat(FM[i].z < -0.5f ? 1.0f : 0.0f);
     v128_t k0 = vl(FK + i), m0 = vl(FM + i), dk = zero, dm = zero, rho = zero, sw = zero;
@@ -382,13 +400,14 @@ static void waterMix(float dt) {
       v128_t q = wasm_f32x4_pmax(zero, vsub(one, vmul(vadd(vadd(vmul(dx, dx), vmul(dy, dy)), vmul(dz, dz)), ih2)));
       v128_t s = wasm_f32x4_sqrt(vadd(vadd(vmul(du, du), vmul(dv, dv)), vmul(dw, dw)));
       v128_t r = vmul(q, wasm_f32x4_pmin(cap, vadd(D0, vmul(s, D1)))); float R[4] A16, Q_[4] A16; wasm_v128_store(R, r); wasm_v128_store(Q_, q);
-      for (int c = 0; c < 4; c++) { int j = L[k + c]; if (Q_[c] <= 0) continue; float same = (FM[j].z < -0.5f) == (FM[i].z < -0.5f) ? 1.0f : 0.0f; v128_t f = vsplat(R[c] * iw * same); dk = vadd(dk, vmul(vsub(vl(FK + j), k0), f)); dm = vadd(dm, vmul(vsub(vl(FM + j), m0), f)); rho = vadd(rho, vsplat(FM[j].y * Q_[c])); sw = vadd(sw, vsplat(Q_[c])); }
+      for (int c = 0; c < 4; c++) { int j = L[k + c]; if (Q_[c] <= 0) continue; float same = (FM[j].z < -0.5f) == (FM[i].z < -0.5f) ? f_min(ease[i], ease[j]) : 0.0f; v128_t f = vsplat(R[c] * iw * same); dk = vadd(dk, vmul(vsub(vl(FK + j), k0), f)); dm = vadd(dm, vmul(vsub(vl(FM + j), m0), f)); rho = vadd(rho, vsplat(FM[j].y * Q_[c])); sw = vadd(sw, vsplat(Q_[c])); }
     }
     vs(FT + i, vadd(k0, dk)); vs(T2 + i, vadd(m0, dm));
     float W = wasm_f32x4_extract_lane(sw, 0); (void)oil;
     if (W > 1.0f) { float mean = wasm_f32x4_extract_lane(rho, 0) / W; FV[i].y += f_clamp((mean - FM[i].y) / FM[i].y, -0.5f, 0.5f) * g * 1.6f; }
   }
   for (int i = 0; i < nF; i++) { FK[i] = FT[i]; FM[i] = T2[i]; }
+  layers(dt);
   if (HEAT[0] > 0.5f) for (int i = 0; i < nF; i++) {
     float r2 = sqr(FP[i].x - HEAT[4]) + sqr(FP[i].z - HEAT[5]); if (r2 > HEAT[2] * HEAT[2]) continue;
     if (FP[i].y < HEAT[1]) FM[i].w = f_min(FM[i].w + (HEAT[3] - FM[i].w) * dt * HEAT[6], 101);
@@ -472,7 +491,7 @@ static void refreshVessels(float dt) {
     const float *c = CO[k]; if (c[0] != 6 || c[25] < 0.5f) continue; float R = cRad[k] + 2 * fD; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]);
     for (int i = 0; i < nF; i++) {
       vec3 r = v3(FP[i].x - cp.x, FP[i].y - cp.y, FP[i].z - cp.z), n; if (d3(r, r) > R * R) continue;
-      float d = vesselDist((int)c[1], qrotInv(cRot[k], r), &n), sp = f_sqrt(FV[i].x * FV[i].x + FV[i].y * FV[i].y + FV[i].z * FV[i].z), near = 2.0f * fRC + 0.002f + (sp + 0.6f) * 1.4f * dt;
+      float d = vesselDist((int)c[1], qrotInv(cRot[k], r), &n), sp = f_sqrt(FV[i].x * FV[i].x + FV[i].y * FV[i].y + FV[i].z * FV[i].z), near = 2.0f * fRC + 0.5f * fD + 0.002f + (sp + 0.6f) * 1.4f * dt;
       if (d > near) continue; if (!FVE[i] || d < fD) FVE[i] = (uint8_t)(k + 1);
       if (d < fH && !(FCI[i] >= 0)) { n = qrot(cRot[k], n); FCI[i] = k; FCP[i].x = n.x; FCP[i].y = n.y; FCP[i].z = n.z; FCP[i].w = d3(n, r) - d; }
     }
@@ -480,18 +499,39 @@ static void refreshVessels(float dt) {
 }
 
 // Walls of glasses and bowls are only millimetres thick, so they are tested against the real shape in every substep.
+// Being pushed out of an overlap must not turn into speed: along the normal a drop leaves no faster than the surface moves.
+INLINE void settleSpeed(int i, vec3 n, vec3 sv, float dt) {
+  float e = (FP[i].x - FQ[i].x) * n.x + (FP[i].y - FQ[i].y) * n.y + (FP[i].z - FQ[i].z) * n.z - f_max(d3(sv, n), 0) * dt - 0.03f * dt;
+  if (e > 0) { FQ[i].x += n.x * e; FQ[i].y += n.y * e; FQ[i].z += n.z * e; }
+}
+
+// Whether a point lies in the hollow of a vessel, below its rim.
+INLINE int inHollow(int id, vec3 l) { return l.y > VGM[id][4] && l.y < VGM[id][5] && l.x * l.x + l.z * l.z < hollow(id, l.y) * hollow(id, l.y); }
+
 static void vesselSolve(float dt) {
   float rc = fRC, grip = f_min(WP[WP_WALLGRIP], 1.0f);
   for (int i = 0; i < nF; i++) {
     if (!FVE[i]) continue; int k = FVE[i] - 1, id = (int)CO[k][1]; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), l = qrotInv(cRot[k], v3(FP[i].x - cp.x, FP[i].y - cp.y, FP[i].z - cp.z)), n;
-    float d = vesselDist(id, l, &n); if (d >= rc) continue;
-    if (d < 0.2f * rc) {      // deep: make sure that it leaves on the side it came from
-      vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)), n0; float d0 = vesselDist(id, l0, &n0); if (d3(n, n0) < 0) { l = l0; n = n0; d = d0; }
+    float d = vesselDist(id, l, &n);
+    if (d >= rc) {
+      // clear of the wall, but on which side? A long shove can carry a drop right through it
+      vec3 mv = v3(FP[i].x - FQ[i].x, FP[i].y - FQ[i].y, FP[i].z - FQ[i].z); if (d3(mv, mv) < 2.5e-6f) continue;
+      vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)); int was = inHollow(id, l0); if (was == inHollow(id, l) || l.y > VGM[id][5] - rc || l0.y > VGM[id][5] - rc) continue;
+      l = l0; d = vesselDist(id, l, &n); if (d > rc) d = rc;
     }
-    l = add3(l, mul3(n, rc - d)); vec3 w = qrot(cRot[k], l), nw = qrot(cRot[k], n), sv = x3(v3(cAng[k][0], cAng[k][1], cAng[k][2]), w);
+    else if (d < 0.2f * rc) {      // deep: make sure that it leaves on the side it came from
+      vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)), n0; float d0 = vesselDist(id, l0, &n0); if (d3(n, n0) < (d < 0 && d0 > 0 ? 0.75f : 0.2f)) { l = l0; n = n0; d = d0; }
+    }
+    l = add3(l, mul3(n, rc - d));
+    if (d < 0) {      // where walls meet, one push may end inside the glass still: look again, and as a last resort go back to the hollow
+      vec3 m; float e = vesselDist(id, l, &m); if (e < 0.5f * rc && d3(m, n) > 0.2f) { l = add3(l, mul3(m, rc - e)); e = vesselDist(id, l, &m); }
+      if (e < 0.4f * rc) { float r = f_sqrt(l.x * l.x + l.z * l.z), y = f_max(l.y, VGM[id][4] + rc), in = hollow(id, y) - rc; if (in > 0 && y < VGM[id][5]) { l.y = y; if (r > in) { l.x *= in / r; l.z *= in / r; } } }
+    }
+    vec3 w = qrot(cRot[k], l), nw = qrot(cRot[k], n), sv = x3(v3(cAng[k][0], cAng[k][1], cAng[k][2]), w);
     vec3 p = add3(cp, w), t = v3(p.x - FQ[i].x - (sv.x + cVel[k][0]) * dt, p.y - FQ[i].y - (sv.y + cVel[k][1]) * dt, p.z - FQ[i].z - (sv.z + cVel[k][2]) * dt); t = sub3(t, mul3(nw, d3(t, nw)));
     float g = 0.012f + grip * 0.25f; if (WP[WP_MIX] > 0.5f) g += f_min(f_exp(FM[i].x) * 0.06f, 0.35f);
     FP[i].x = p.x - t.x * g; FP[i].y = p.y - t.y * g; FP[i].z = p.z - t.z * g;
+    settleSpeed(i, nw, v3(sv.x + cVel[k][0], sv.y + cVel[k][1], sv.z + cVel[k][2]), dt);
   }
 }
 
@@ -505,6 +545,7 @@ static void waterSolids(float dt) {
       vec3 n; float d = colliderDist(i, &n) - rc;
       if (d > 0 && d < rc * 0.9f) { float c = f_min(WP[WP_CLING] * 50.0f * dt * dt, d * 0.2f); FP[i].x -= n.x * c; FP[i].y -= n.y * c; FP[i].z -= n.z * c; }
       if (d < 0) {
+        if (k >= MAXCOL) d = f_max(d, -0.45f * fD);      // food nudges a drop out of the way over a few steps
         FP[i].x -= n.x * d; FP[i].y -= n.y * d; FP[i].z -= n.z * d;
         vec3 rel = v3(FP[i].x - cPos[k][0], FP[i].y - cPos[k][1], FP[i].z - cPos[k][2]);
         vec3 sv = x3(v3(cAng[k][0], cAng[k][1], cAng[k][2]), rel);
@@ -512,6 +553,7 @@ static void waterSolids(float dt) {
         t = sub3(t, mul3(n, d3(t, n)));
         float g = grip * 0.25f + 0.01f;
         FP[i].x -= t.x * g; FP[i].y -= t.y * g; FP[i].z -= t.z * g;
+        if (k >= MAXCOL) settleSpeed(i, n, v3(sv.x + cVel[k][0], sv.y + cVel[k][1], sv.z + cVel[k][2]), dt);
         if (CO[k][20] > 0.5f && k < MAXCOL) for (int a = 0; a < 3; a++) cImp[k][a] += (a == 0 ? n.x * d + t.x * g : a == 1 ? n.y * d + t.y * g : n.z * d + t.z * g) * m;
       }
     }

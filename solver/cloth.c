@@ -2118,7 +2118,8 @@ EXPORT(step) int step(float dt) {
     applyKinematics((float)(s + 1) / sub);
     colliderPose((float)s / sub, (float)(s + 1) / sub, h);
     stepBalls(h);
-    if (nPc) { foodPredict(h); foodBlades(h); if (s % 3 == 0) foodRefresh(3 * h); foodSolve(h); foodVelocities(h); }
+    malletMove(h);
+    if (nPc) { foodPredict(h); foodBlades(h); if (s % 3 == 0) foodRefresh(3 * h); foodSolve(h); malletHit(); foodVelocities(h); }
     if (nPN) pastaStep(h, s, sub, 4);
     solveStretch(h, s & 1);
     if (wetCloth & 2) for (int k = 0; k < 4; k++) solveStretch(h, (s ^ k ^ 1) & 1);      // water is heavy: carry the load without rubbery stretch

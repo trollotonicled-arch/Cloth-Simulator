@@ -30,7 +30,7 @@ export const DEFAULTS = {
   windSpeed: 0, windDir: 0, windLift: 0, gust: 0.5, turb: 0, turbScale: 0.6, cd: 1.3, cf: 0.05, friction: 0.45, selfCollision: true,
   selfThick: 0.006, selfFric: 0.35, thick: 0.004, tear: false, tearLimit: 0.25, tearRate: 24, plastic: 0, yield: 0.5, lra: true,
   floor: true, floorFriction: 0.5, compress: 12, vmax: 14, stretchDamp: 0,
-  waterLevel: 1, viscosity: 1.2, tension: 45, waterWeight: 1, seep: 0, absorb: 3, dryTime: 30, clothDrag: 0.25, wallDrag: 0, soak: 1.2, foamRate: 6,
+  waterLevel: 1, viscosity: 1.2, tension: 20, waterWeight: 1, seep: 0, absorb: 3, dryTime: 30, clothDrag: 0.25, wallDrag: 0, soak: 1.2, foamRate: 6,
   waves: 0, wavePeriod: 1.3, flow: 1, floorLife: 6,
 };
 
@@ -112,6 +112,7 @@ export class ClothSim {
       const top = fixed ? max[1] : Math.min(min[1] + (max[1] - min[1]) * this.p.waterLevel, w.tank ? w.tank.max[1] - w.d : 9);
       this.x.waterFill(...min, max[0], top, max[2], ...vel);
     }
+    if (w.fill) this.x.waterRelax(25);
     this.runWater();
   }
   // Emitters switch on and off with the scene clock; waves rock the water sideways.
@@ -140,7 +141,7 @@ export class ClothSim {
     // One spacing for every sheet keeps the solver conditioning uniform.
     let area = 0;
     for (const q of s.sheets) area += q.kind === 'disc' ? Math.PI * (q.r * q.r - (q.hole || 0) ** 2) : q.w * q.h;
-    this.spacing = Math.sqrt(area) / (res * (def.meshScale || 1));
+    this.spacing = area ? Math.sqrt(area) / (res * (def.meshScale || 1)) : 0.02;
     this.nv = 0; this.nt = 0;
     s.sheets.forEach((q, i) => (q.kind === 'disc' ? this.addDisc(q, i) : this.addRect(q, i)));
     this.Q.set(this.P.subarray(0, this.nv * 4));

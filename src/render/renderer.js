@@ -3,6 +3,7 @@ import * as S from './shaders.js';
 import { Textiles } from './textiles.js';
 import { Post } from './post.js';
 import { meshFor } from './meshes.js';
+import { Water, liquidLook } from './water.js';
 import { envById, envUniforms, keyDirection, DomeSampler } from './env.js';
 import { add, sub, scale, dot, cross, normalize, mul, perspective, lookAt, orthoLight, basis, fromTRS, hexToLinear } from '../math.js';
 
@@ -29,6 +30,7 @@ export class Renderer {
     this.programs = new Map();
     this.textiles = new Textiles(gl, this.aniso);
     this.post = new Post(gl);
+    this.water = new Water(this);
     this.solids = []; this.meshCache = new Map();
     this.nv = this.nt = this.nb = 0; this.hand = 1;
     this.center = [0, 0.8, 0]; this.radius = 1.8;
@@ -57,6 +59,7 @@ export class Renderer {
     this.pSky = this.prog('sky', S.SKY_VS, S.SKY_FS);
     this.pDepth = this.prog('cloth depth', S.CLOTH_DEPTH_VS, S.DEPTH_FS);
     this.pSolidDepth = this.prog('solid depth', S.SOLID_DEPTH_VS, S.DEPTH_FS);
+    this.water.setQuality(q, D);
     for (const t of [this.keyTex, this.domeTex]) if (t) gl.deleteTexture(t);
     for (const f of [this.keyFbo, this.domeFbo]) if (f) gl.deleteFramebuffer(f);
     const depth = (n) => texture(gl, { w: n, h: n, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, min: gl.NEAREST, mag: gl.NEAREST });
@@ -201,6 +204,8 @@ export class Renderer {
     this.textiles.bakePrint(f.print, lin[0], lin[1], lin[2]);
     this.samples = 0;
   }
+  setLiquid(o) { this.water.look = liquidLook(o, hexToLinear); this.samples = 0; }
+  setWater(m) { this.water.setParticles(m); this.samples = 0; }
   setPrintImage(img) { this.textiles.setImage(img); }
 
   // --------------------------------------------------------------- content
@@ -270,8 +275,8 @@ export class Renderer {
 
   // --------------------------------------------------------------- shadows
   fitBounds() {
-    const b = this.box; if (!b) return;
-    const lo = b.slice(0, 3), hi = b.slice(3, 6);
+    const b = this.box, wb = this.water.body, lo = b ? b.slice(0, 3) : [1e9, 1e9, 1e9], hi = b ? b.slice(3, 6) : [-1e9, -1e9, -1e9];
+    if (wb) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], wb[0][a]); hi[a] = Math.max(hi[a], wb[1][a]); }
     for (const s of this.solids) { const r = Math.min(s.mesh.r, 1.3); for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], s.pos[a] - r); hi[a] = Math.max(hi[a], s.pos[a] + r); } }
     for (let a = 0; a < 3; a++) { lo[a] = Math.max(lo[a], a === 1 ? -0.05 : -2.6); hi[a] = Math.min(hi[a], a === 1 ? 3.6 : 2.6); if (hi[a] < lo[a]) hi[a] = lo[a] + 0.1; }
     const q = 0.1, c = lo.map((v, a) => Math.round((v + hi[a]) / 2 / q) * q);
@@ -286,10 +291,10 @@ export class Renderer {
     const op = Math.min(1, f.opacity * (1 - (f.weaveOpen || 0) * f.gaps));
     this.pDepth.finish(); gl.useProgram(this.pDepth.p); setUniforms(gl, this.pDepth, { uViewProj: vp, uPos: 0, uOpacity: op, uSeed: seed });
     bind(gl, 0, gl.TEXTURE_2D, this.tPos);
-    gl.bindVertexArray(this.vDepth); gl.drawElements(gl.TRIANGLES, this.nt * 3, gl.UNSIGNED_INT, 0);
+    if (this.nt) { gl.bindVertexArray(this.vDepth); gl.drawElements(gl.TRIANGLES, this.nt * 3, gl.UNSIGNED_INT, 0); }
     if (this.solids.length) {
       this.pSolidDepth.finish(); gl.useProgram(this.pSolidDepth.p); setUniforms(gl, this.pSolidDepth, { uViewProj: vp, uOpacity: 1 });
-      for (const s of this.solids) { gl.uniformMatrix4fv(this.pSolidDepth.u.uModel.loc, false, s.model); gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0); }
+      for (const s of this.solids) { if (s.mat === 'glass') continue; gl.uniformMatrix4fv(this.pSolidDepth.u.uModel.loc, false, s.model); gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0); }
     }
   }
 
@@ -343,7 +348,7 @@ export class Renderer {
     bind(gl, 0, gl.TEXTURE_2D, this.tPos); bind(gl, 1, gl.TEXTURE_2D, this.tNrm); bind(gl, 2, gl.TEXTURE_2D, this.tTan); bind(gl, 3, gl.TEXTURE_2D, this.tUv);
     bind(gl, 4, gl.TEXTURE_2D, this.textiles.A); bind(gl, 5, gl.TEXTURE_2D, this.textiles.B); bind(gl, 6, gl.TEXTURE_2D, this.textiles.P);
     bind(gl, 7, gl.TEXTURE_2D, this.keyTex, this.cmp); bind(gl, 8, gl.TEXTURE_2D, this.keyTex); bind(gl, 9, gl.TEXTURE_2D, this.domeTex, this.cmp); bind(gl, 10, gl.TEXTURE_CUBE_MAP, this.cubeEnv);
-    bind(gl, 12, gl.TEXTURE_2D, this.domeTex); bind(gl, 11, gl.TEXTURE_2D, mirror ? this.textiles.white : this.tMir);
+    bind(gl, 12, gl.TEXTURE_2D, this.domeTex); bind(gl, 11, gl.TEXTURE_2D, mirror ? this.textiles.white : this.tMir); bind(gl, 13, gl.TEXTURE_2D, this.water.causticTex);
   }
 
   get sheer() { const f = this.fabric; return f.opacity * (1 - f.gaps * (f.weaveOpen || 0)) < 0.99; }
@@ -356,6 +361,7 @@ export class Renderer {
     if (this.solids.length) {
       gl.disable(gl.CULL_FACE); gl.useProgram(this.pSolid.p); setUniforms(gl, this.pSolid, u);
       for (const s of this.solids) {
+        if (s.mat === 'glass') continue;
         setUniforms(gl, this.pSolid, { uModel: s.model, uPush: this.pushSolid(proj, eye, s), uKind: KINDS[s.mat] ?? 0, uTintC: s.tint || [0.30, 0.022, 0.018] });
         gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0);
       }
@@ -363,6 +369,7 @@ export class Renderer {
   }
 
   drawCloth(vp, eye, common, mirror) {
+    if (!this.nt) return;
     const gl = this.gl, f = this.fabric, m = this.meta, sheer = this.sheer && !mirror;
     const u = {
       ...common, uViewProj: vp, uEye: eye, uClip: mirror ? 0.0 : -100, ...this.fabricUniforms(f), uHand: this.hand, uBlend: sheer ? 1 : 0,
@@ -441,8 +448,9 @@ export class Renderer {
   // cam: { eye, at, fov, focus, aperture } ; o: look options
   render(cam, o) {
     const gl = this.gl, W = this.vw, H = this.vh;
-    if (!this.nt || !this.fabric || !this.env) return;
+    if (!(this.nt || this.water.on) || !this.fabric || !this.env) return;
     for (const p of [this.pCloth, this.pRim, this.pFray, this.pSolid, this.pFloor, this.pSky]) p.finish();
+    if (this.solids.some((s) => s.mat === 'glass')) this.water.look ||= liquidLook({ waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1 }, hexToLinear);
     this.frame++;
     this.fitBounds();
     const photo = o.photo ? 1 : 0;
@@ -461,6 +469,7 @@ export class Renderer {
     } else if (this.wasPhoto) { this.wasPhoto = false; this.buildDome(); }
 
     this.shadows(kd, seed);
+    const wet = this.water.on && !!this.water.look; if (wet) { this.water.build(o.floor); this.water.caustics(kd, o.floor); }
 
     const { near, far, eye, proj, view, vp } = this.camera(cam, jx, jy, lx, ly);
     this.near = near; this.far = far;
@@ -469,7 +478,7 @@ export class Renderer {
     const F = this.env.floor, common = {
       ...this.domeU, uKeyDir: kd, uKeyCol: this.keyCol, uKeyTan: this.keyTan, uKeyMat: this.keyMat, uSceneR: this.radius, uSceneC: this.center,
       uKeyShadow: 7, uKeyDepth: 8, uDomeShadow: 9, uDomeDepth: 12, uEnv: 10, uEnvLods: this.cubeLods, uDomeTiles: this.tiles, uDomeTexel: 1 / this.q.tile, uAvgIrr: this.avgIrr,
-      uSeed: seed, uPhoto: photo, uView: o.view || 0, uStrainMax: o.strainMax || 0.12,
+      uCaustic: 13, ...(wet ? this.water.shadeUniforms() : { uCauOn: 0 }), uSeed: seed, uPhoto: photo, uView: o.view || 0, uStrainMax: o.strainMax || 0.12,
     };
 
     const reflect = o.reflections && F.reflect > 0 && o.floor;
@@ -497,8 +506,10 @@ export class Renderer {
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fMs); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.fRes);
     gl.blitFramebuffer(0, 0, W, H, 0, 0, W, H, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    if (!photo && cam.aperture > 0) gl.blitFramebuffer(0, 0, W, H, 0, 0, W, H, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    if (wet || (!photo && cam.aperture > 0)) gl.blitFramebuffer(0, 0, W, H, 0, 0, W, H, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
+
+    if (wet) this.water.draw(this.fRes, W, H, { eye, vp, view, near, far }, common, o, invert(vp));
 
     let tex = this.tCol;
     if (photo) { this.samples++; tex = this.post.accumulate(tex, this.samples); }

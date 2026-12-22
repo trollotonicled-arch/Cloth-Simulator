@@ -1686,6 +1686,7 @@ EXPORT(step) int step(float dt) {
   if (wet) wick(dt);
   for (int s = 0; s < sub; s++) {
     if (s % nEvery == 0) computeNormals();
+    if (wetCloth & 2) entrain(h);
     integrate(h);
     if (wet) waterPredict(h);
     applyKinematics((float)(s + 1) / sub);
@@ -1703,7 +1704,7 @@ EXPORT(step) int step(float dt) {
     if (wet) {
       if (s % wEvery == 0) waterRefresh(h, wEvery);
       waterDensity(h);
-      solveWaterCloth();
+      solveWaterCloth(h);
       waterSolids(h);
     }
     solveContacts(h);

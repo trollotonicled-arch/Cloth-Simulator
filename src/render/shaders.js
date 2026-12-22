@@ -1,6 +1,6 @@
 // GLSL for the scene passes. Everything is linear HDR; tone mapping happens in post.js.
 
-const COMMON = `
+export const COMMON = `
 #define PI 3.14159265359
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 vec2 sat2(vec2 x) { return clamp(x, 0.0, 1.0); }
@@ -22,7 +22,7 @@ float fbm(vec3 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a
 // A key light with contact-hardening shadows plus DOME directional lights that together
 // integrate the environment. Each dome light owns a tile in a shadow atlas, so ambient
 // light is properly occluded by folds and shines through thin fabric.
-const LIGHTS = `
+export const LIGHTS = `
 uniform vec3 uEye;
 uniform vec3 uKeyDir, uKeyCol;
 uniform float uKeyTan;                  // tangent of the angular radius
@@ -45,9 +45,22 @@ uniform vec3 uAvgIrr;                   // mean irradiance, for interreflection
 uniform float uSeed;
 uniform int uPhoto;
 
+uniform sampler2D uCaustic;             // change of the key light by water, zero where it is undisturbed
+uniform vec4 uCauRect;                  // in light space: centre, one over half size
+uniform float uCauOn, uCauLod, uCauSoft;
+
 vec2 vogel(int i, int n, float phi) {
   float r = sqrt((float(i) + 0.5) / float(n)), a = float(i) * 2.39996323 + phi;
   return vec2(cos(a), sin(a)) * r;
+}
+
+vec3 caustic(vec3 p) {
+  if (uCauOn <= 0.0) return vec3(1.0);
+  vec2 a = ((uKeyMat * vec4(p, 1.0)).xy - uCauRect.xy) * uCauRect.zw, e = abs(a);
+  if (max(e.x, e.y) > 0.99) return vec3(1.0);
+  vec3 s = vec3(0.0); a = a * 0.5 + 0.5;
+  for (int i = 0; i < 4; i++) s += textureLod(uCaustic, a + (vec2(i & 1, i >> 1) - 0.5) * uCauSoft, uCauLod).rgb;
+  return max(1.0 + s * 0.25 * uCauOn * smoothstep(0.99, 0.9, max(e.x, e.y)), 0.0);
 }
 
 // Depth change across the receiver's own plane, so that wide filters never shadow the surface they sit on.
@@ -390,7 +403,7 @@ void main() {
     float bias = 0.0035 + 0.0045 * (1.0 - abs(ng));
     float vis = keyShadow(vPos + G * s * bias + L * 0.002, G, noise);
     if (vis > 0.0) {
-      vec3 E = uKeyCol * vis;
+      vec3 E = uKeyCol * vis * caustic(vPos);
       float w = uFuzz * 0.35;
       float lit = sat((nl + w) / sq(1.0 + w)) * smoothstep(-0.12, 0.1, ng + w * 0.5);
       dif += E * lit;
@@ -501,7 +514,7 @@ void main() {
   vec3 dif = vec3(0.0), spc = vec3(0.0);
   float ng = dot(G, uKeyDir), nl = dot(n, uKeyDir);
   if (ng > 0.0 && nl > 0.0) {
-    vec3 E = uKeyCol * keyShadow(vPos + G * (0.003 + 0.005 * (1.0 - ng)), G, noise) * nl;
+    vec3 E = uKeyCol * caustic(vPos) * keyShadow(vPos + G * (0.003 + 0.005 * (1.0 - ng)), G, noise) * nl;
     vec3 H = normalize(uKeyDir + V); float nh = dot(n, H), vh = max(dot(V, H), 0.0);
     float ka = max(a, uKeyTan * 0.35), ca = max(0.05, uKeyTan * 0.4);
     dif += E; spc += E * PI * D_ggx(nh, ka) * V_smith(nv, nl, ka) * F_schlick(f0, vh);
@@ -597,7 +610,7 @@ void main() {
 }`;
 
 // ------------------------------------------------------- backdrop and floor --
-const BACKDROP = `
+export const BACKDROP = `
 uniform vec3 uBackTop, uBackLow;      // radiance; negative x in uBackTop: show the sky instead
 uniform vec3 uBackCenter;
 uniform float uSkyShow;
@@ -669,7 +682,7 @@ void main() {
   float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy);
   vec3 p = vPos + vec3(0.0, 0.0015, 0.0);
   vec3 dif = vec3(0.0); float occ = 0.0, wo = 1e-4;
-  if (uKeyDir.y > 0.0) dif += uKeyCol * max(dot(n, uKeyDir), 0.0) * keyShadow(p, vec3(0.0, 1.0, 0.0), noise);
+  if (uKeyDir.y > 0.0) dif += uKeyCol * caustic(vPos) * max(dot(n, uKeyDir), 0.0) * keyShadow(p, vec3(0.0, 1.0, 0.0), noise);
   vec3 R = reflect(-V, n);
   for (int i = 0; i < DOME; i++) {
     vec3 L = uDomeDir[i]; if (L.y <= 0.0) continue;

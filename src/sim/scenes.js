@@ -17,6 +17,9 @@ export const torus = (R, r, pos, o = {}) => ({ type: 3, dims: [R, r, 0, 0], pos,
 export const cylinder = (r, h, k, pos, o = {}) => ({ type: 4, dims: [r, h, k, 0], pos, quat: ID, mat: 'walnut', ...o });
 export const sculpt = (name, pos, scale = 1, o = {}) => ({ type: 5, dims: [0, 0, 0, 0], pos, quat: ID, sdf: name, scale, mat: 'marble', ...o });
 
+// The block a tank stands on.
+const plinth = (t, mat = 'plaster') => { const h = t.min[1] / 2, m = 0.045; return box((t.max[0] - t.min[0]) / 2 + m, h, (t.max[2] - t.min[2]) / 2 + m, 0.006, [(t.min[0] + t.max[0]) / 2, h, (t.min[2] + t.max[2]) / 2], { mat, base: true }); };
+
 const flat = (y, cx = 0, cz = 0, yaw = 0) => (u, v, w, h) => {
   const x = u - w / 2, z = v - h / 2;
   // a whisper of asymmetry so that folds do not form in perfect symmetry
@@ -244,6 +247,124 @@ export const SCENES = [
           ...[0.02, W * 0.5, W - 0.02].map((p) => box(0.006, 0.032, 0.007, 0.003, [(p - W / 2) * 0.93, y + 0.002, 0], { ghost: true, mat: 'walnut' }))],
       };
     },
+  },
+  // ------------------------------------------------------------------ water
+  {
+    id: 'splash', name: 'Dam break', wet: true, note: 'A wall of water collapses, slams into three columns and sloshes back.',
+    fabric: 'silk', env: 'studio', cam: { az: 28, el: 17, dist: 2.05, target: [0, 0.42, 0] }, size: 1, tool: 'ball',
+    params: { substeps: 7 },
+    build: () => {
+      const y = 0.2, t = { min: [-0.5, y, -0.19], max: [0.5, y + 0.46, 0.19], wall: 0.01 };
+      return {
+        sheets: [],
+        colliders: [plinth(t), cylinder(0.035, 0.17, 0.004, [0.14, y + 0.17, -0.1], { mat: 'marble' }), cylinder(0.035, 0.17, 0.004, [0.14, y + 0.17, 0.1], { mat: 'marble' }), cylinder(0.035, 0.17, 0.004, [0.27, y + 0.17, 0], { mat: 'marble' })],
+        water: { d: 0.0165, budget: 11000, tank: t, fill: [{ min: [-0.5, y, -0.19], max: [-0.18, y + 0.36, 0.19] }] },
+      };
+    },
+  },
+  {
+    id: 'dunk', name: 'Silk in water', wet: true, note: 'A silk square drops into a glass tank, drinks its fill and drifts down.',
+    fabric: 'silk', color: '#c22a1f', env: 'studio', cam: { az: 24, el: 12, dist: 1.75, target: [0, 0.39, 0] }, size: 0.5,
+    params: { substeps: 8, seep: 3 }, meshScale: 0.55,
+    build: () => {
+      const y = 0.2, t = { min: [-0.36, y, -0.21], max: [0.36, y + 0.44, 0.21], wall: 0.01 };
+      return {
+        sheets: [{ kind: 'rect', w: 0.5, h: 0.36, map: flat(0.8, 0.0, 0, 0.12) }],
+        colliders: [plinth(t), sphere(0.062, [-0.17, y + 0.062, 0.04], { mat: 'porcelain' }), sphere(0.042, [0.2, y + 0.042, -0.07], { mat: 'brass' })],
+        water: { d: 0.0175, budget: 12000, tank: t, fill: [{ min: [-0.36, y, -0.21], max: [0.36, y + 0.245, 0.21] }] },
+      };
+    },
+  },
+  {
+    id: 'sling', name: 'Water sling', wet: true, note: 'A canvas holds ten litres of water. Cut it open and let it pour.',
+    fabric: 'nylon', color: '#e0a526', env: 'studio', cam: { az: 28, el: 14, dist: 2.7, target: [0, 0.62, 0] }, size: 0.9, tool: 'cut',
+    params: { substeps: 10 }, meshScale: 0.55,
+    build: () => {
+      const R = 0.42, top = 1.02, t = { min: [-0.27, 0.12, -0.27], max: [0.27, 0.42, 0.27], wall: 0.01 };
+      return {
+        sheets: [{ kind: 'disc', r: R * 1.12, map: (x, z) => [x / 1.12, top - 0.2 * (1 - (x * x + z * z) / (R * 1.12) ** 2), z / 1.12], pin: (x, z) => (hypot(x, z) > R * 1.12 - 1e-3 ? 0 : -1) }],
+        colliders: [plinth(t), torus(R, 0.014, [0, top + 0.004, 0], { mat: 'steel', ghost: true }), ...[0, 1, 2].map((i) => cylinder(0.011, top / 2, 0.004, [cos(i * 2.0944 + 0.5) * (R + 0.012), top / 2, sin(i * 2.0944 + 0.5) * (R + 0.012)], { mat: 'steel', ghost: true }))],
+        water: { d: 0.0155, budget: 9000, tank: t, fill: [{ min: [-0.17, top - 0.12, -0.17], max: [0.17, top + 0.05, 0.17], fixed: true }] },
+      };
+    },
+  },
+  {
+    id: 'gate', name: 'Cloth dam', wet: true, note: 'A canvas wall holds back the water. One cut and the valley floods.',
+    fabric: 'canvas', color: '#b8452b', env: 'day', cam: { az: 24, el: 20, dist: 1.95, target: [0, 0.38, 0] }, size: 0.5, tool: 'cut',
+    params: { substeps: 9, seep: 0 }, meshScale: 0.42,
+    build: () => {
+      const y = 0.2, W = 0.36, H = 0.33, x0 = -0.1, t = { min: [-0.48, y, -W / 2], max: [0.48, y + 0.4, W / 2], wall: 0.01 }, house = (x, z, r) => box(0.028, 0.03, 0.036, 0.003, [x, y + 0.03, z], { quat: axis(0, 1, 0, r), mat: 'plaster', friction: 1 });
+      return {
+        sheets: [{ kind: 'rect', w: W + 0.004, h: H, map: (u, v) => [x0 + 0.05 * sin((PI * u) / W) * sin((PI * min(v, H * 0.92)) / (H * 0.92)) , y + 0.0015 + H - v, u - W / 2 - 0.002], pin: (u, v) => (u < 1e-4 || u > W + 0.0039 || v > H - 1e-4 || v < 1e-4 ? 0 : -1) }],
+        colliders: [plinth(t, 'marble'), house(0.16, -0.08, 0.3), house(0.24, 0.07, -0.4), house(0.36, -0.05, 0.1), capsule(0.006, W / 2, [x0, y + H + 0.004, 0], { quat: axis(1, 0, 0, PI / 2), mat: 'steel', ghost: true })],
+        water: { d: 0.0155, budget: 10000, tank: t, fill: [{ min: [-0.48, y, -W / 2], max: [x0 - 0.012, y + 0.27, W / 2] }] },
+      };
+    },
+  },
+  {
+    id: 'shroud', name: 'Wet drapery', wet: true, note: 'Water runs over a veiled marble bust. The cloth soaks, darkens and clings.',
+    fabric: 'silk', color: '#cfc4b0', env: 'gallery', cam: { az: 28, el: 9, dist: 2.15, target: [0, 0.78, 0] }, size: 0.95,
+    params: { substeps: 9, friction: 0.6, absorb: 5, clothDrag: 0.5 }, meshScale: 0.62,
+    build: () => {
+      const y = 0.18, t = { min: [-0.36, y, -0.3], max: [0.36, y + 0.2, 0.3], wall: 0.01 };
+      return {
+        sheets: [{ kind: 'rect', w: 1.0, h: 1.0, map: flat(1.2, 0, 0.02, 0.72) }],
+        colliders: [plinth(t), cylinder(0.12, 0.12, 0.01, [0, y + 0.12, 0], { mat: 'marble' }), sculpt('bust', [0, y + 0.24, 0], 0.92, { friction: 4 })],
+        water: { d: 0.0155, budget: 9000, tank: t, pump: true, fill: [{ min: [-0.36, y, -0.3], max: [0.36, y + 0.045, 0.3], fixed: true }], emitters: [{ pos: [0.0, 1.45, 0.02], dir: [0, -1, 0], r: 0.036, speed: 1.2, spread: 0.1, on: [1.2, 1e9] }] },
+      };
+    },
+  },
+  {
+    id: 'hose', name: 'Hose and curtain', wet: true, note: 'A jet hits a hanging sheet, bends it back and runs off. Slash it to let the jet through.',
+    fabric: 'cotton', color: '#dfe6ea', env: 'day', cam: { az: 38, el: 9, dist: 2.7, target: [0.05, 0.72, 0] }, size: 0.85, tool: 'cut',
+    params: { substeps: 9 }, meshScale: 0.55,
+    build: () => {
+      const y = 0.12, W = 0.7, H = 0.86, top = 1.26, t = { min: [-0.42, y, -0.42], max: [0.42, y + 0.2, 0.42], wall: 0.01 };
+      return {
+        sheets: [{ kind: 'rect', w: W, h: H, map: (u, v) => [(u - W / 2) * 0.94, top - v, -0.1 + 0.018 * sin(u * 26) * (1 - 0.6 * v)], pin: (u, v) => (v < 1e-4 ? 0 : -1) }],
+        colliders: [plinth(t), capsule(0.009, 0.42, [0, top + 0.008, -0.1], { quat: axis(0, 0, 1, PI / 2), mat: 'brass', ghost: true }), ...[-1, 1].map((s) => cylinder(0.011, (top - 0.02) / 2, 0.004, [s * 0.46, (top - 0.02) / 2 + 0.014, -0.1], { mat: 'brass', ghost: true })),
+          cylinder(0.026, 0.055, 0.004, [0, 0.655, 0.66], { quat: axis(1, 0, 0, 1.35), mat: 'brass', ghost: true }), cylinder(0.012, 0.31, 0.004, [0, 0.31, 0.68], { mat: 'brass', ghost: true })],
+        water: { d: 0.0155, budget: 9000, tank: t, pump: true, reach: 1.2, fill: [{ min: [-0.42, y, -0.42], max: [0.42, y + 0.06, 0.42], fixed: true }], emitters: [{ pos: [0, 0.668, 0.6], dir: [0, 0.22, -0.975], r: 0.022, speed: 3.1, spread: 0.04, on: [0.5, 1e9] }] },
+      };
+    },
+  },
+  {
+    id: 'raft', name: 'Wave tank', wet: true, note: 'A canvas raft and three balls ride waves that rock back and forth.',
+    fabric: 'canvas', color: '#e2b13c', env: 'sunset', cam: { az: 28, el: 17, dist: 2.0, target: [0, 0.38, 0] }, size: 0.4, tool: 'ball',
+    params: { substeps: 7, waves: 1.7, wavePeriod: 1.15, absorb: 0.6 }, meshScale: 0.4,
+    build: () => {
+      const y = 0.2, t = { min: [-0.48, y, -0.19], max: [0.48, y + 0.44, 0.19], wall: 0.01 };
+      return {
+        sheets: [{ kind: 'rect', w: 0.36, h: 0.26, map: flat(0.47, -0.02, 0, 0.1) }],
+        colliders: [plinth(t, 'marble')],
+        shots: [{ t: 0.3, r: 0.045, mass: 0.13, pos: [-0.32, 0.55, 0.06], vel: [0, 0, 0], mat: 'lacquer' }, { t: 0.4, r: 0.036, mass: 0.07, pos: [0.32, 0.55, -0.05], vel: [0, 0, 0], mat: 'porcelain' }, { t: 0.5, r: 0.03, mass: 0.6, pos: [0.38, 0.6, 0.09], vel: [0, 0, 0], mat: 'brass' }],
+        water: { d: 0.0165, budget: 13000, tank: t, fill: [{ min: [-0.48, y, -0.19], max: [0.48, y + 0.16, 0.19] }] },
+      };
+    },
+  },
+  {
+    id: 'fountain', name: 'Fountain', wet: true, note: 'Three jets climb out of a pool and fall back into it. Water only.',
+    fabric: 'silk', env: 'day', cam: { az: 30, el: 14, dist: 2.3, target: [0, 0.52, 0] }, size: 1, tool: 'ball',
+    params: { substeps: 7 },
+    build: () => {
+      const y = 0.16, t = { min: [-0.44, y, -0.3], max: [0.44, y + 0.22, 0.3], wall: 0.01 }, jet = (x, z, v, dx = 0, dz = 0) => ({ pos: [x, y + 0.16, z], dir: [dx, sqrt(1 - dx * dx - dz * dz), dz], r: 0.02, speed: v, spread: 0.02 });
+      const pipe = (x, z) => cylinder(0.02, 0.078, 0.004, [x, y + 0.078, z], { mat: 'brass', ghost: true });
+      return {
+        sheets: [],
+        colliders: [plinth(t), pipe(0, 0), pipe(-0.3, 0), pipe(0.3, 0)],
+        water: { d: 0.0155, budget: 12000, tank: t, pump: true, fill: [{ min: [-0.44, y, -0.3], max: [0.44, y + 0.1, 0.3] }], emitters: [jet(0, 0, 3.0, 0.02, 0.05), jet(-0.3, 0, 2.5, 0.24), jet(0.3, 0, 2.5, -0.24)] },
+      };
+    },
+  },
+  {
+    id: 'spill', name: 'Red wine spill', wet: true, note: 'Wine runs across a white tablecloth. The stain creeps outward through the threads.',
+    fabric: 'linen', color: '#efe9dd', env: 'window', cam: { az: 24, el: 24, dist: 2.25, target: [0, 0.62, 0] }, size: 1.2, liquid: 'wine',
+    params: { substeps: 8, absorb: 6, seep: 1.2, dryTime: 400, friction: 0.6 }, meshScale: 0.7,
+    build: () => ({
+      sheets: [{ kind: 'disc', r: 0.62, map: (x, z) => [x, 0.78 + 0.004 * sin(x * 9 + z * 5), z] }],
+      colliders: [cylinder(0.36, 0.015, 0.01, [0, 0.72, 0]), cylinder(0.035, 0.34, 0.01, [0, 0.37, 0]), cylinder(0.2, 0.014, 0.01, [0, 0.016, 0])],
+      water: { d: 0.0135, budget: 2600, reach: 1.4, emitters: [{ pos: [0.02, 1.06, 0.0], dir: [0.25, -0.968, 0.06], r: 0.013, speed: 0.9, spread: 0.05, on: [1.5, 5.2] }] },
+    }),
   },
 ];
 

@@ -11,9 +11,13 @@ const TIERS = {
   ultra: { cell: 0.56, cells: 3.2e6, grid: 384, map: 1536, LOOK: 20, MARCH: 110, DEEP: 140, STEP: '1.0', BOUNCES: 5, span: 4, blur: 2 },
 };
 
+// The floor's reflection is dim, blurred and small, so it gets by with far fewer steps.
+const MIRROR = { LOOK: 6, MARCH: 40, DEEP: 32, STEP: '2.4', BOUNCES: 2, MIRROR: 1 };
+
 export class Water {
   constructor(r) {
     this.r = r; this.gl = r.gl; this.n = 0; this.tank = null; this.look = null; this.stale = true;
+    this.views = [{ w: 0 }, { w: 0 }];      // screen buffers for the picture and for its reflection in the floor
     this.vao = this.gl.createVertexArray();
   }
   get on() { return this.n > 0 || !!this.tank; }
@@ -25,7 +29,8 @@ export class Water {
     this.pSpan = r.prog('water span', W.SPAN_VS, W.SPAN_FS); this.pDrop = r.prog('water drops', W.DROP_VS, W.DROP_FS);
     this.pLight = r.prog('water light paths', FULLSCREEN_VS, W.LIGHTPATH_FS, { GRIDN: T.grid }); this.pCaustic = r.prog('caustics', W.CAUSTIC_VS, W.CAUSTIC_FS, { GRIDN: T.grid });
     this.pWater = r.prog('water', FULLSCREEN_VS, W.WATER_FS, { ...defs, ...pick(T, ['LOOK', 'MARCH', 'DEEP', 'STEP', 'BOUNCES']) });
-    this.freeAtlas(); this.freeCaustics(); this.vw = 0; this.stale = true;
+    this.pMirror = r.prog('mirrored water', FULLSCREEN_VS, W.WATER_FS, { ...defs, ...MIRROR });
+    this.freeAtlas(); this.freeCaustics(); this.views.forEach((v) => { v.w = 0; }); this.stale = true;
   }
 
   rt(w, h, internal = this.gl.RGBA16F, type = this.gl.HALF_FLOAT, filter = this.gl.NEAREST, levels = 0) {
@@ -127,19 +132,20 @@ export class Water {
   get causticTex() { return this.cau ? this.tCau : this.r.textiles.white; }
 
   // ---------------------------------------------------------------- picture
-  resize(w, h) {
-    if (w === this.vw && h === this.vh) return; const gl = this.gl; this.vw = w; this.vh = h;
-    this.drop('fCopy', 'fSpan', 'fDrop', 'tCol', 'tDep', 'tSpan', 'tDrop', 'tDropD');
+  resize(v, w, h) {
+    if (w === v.w && h === v.h) return; const gl = this.gl; v.w = w; v.h = h;
+    for (const k of ['fCopy', 'fSpan', 'fDrop']) if (v[k]) gl.deleteFramebuffer(v[k]);
+    for (const k of ['tCol', 'tDep', 'tSpan', 'tDrop', 'tDropD']) if (v[k]) gl.deleteTexture(v[k]);
     const depth = () => texture(gl, { w, h, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, min: gl.NEAREST, mag: gl.NEAREST });
-    this.tCol = this.rt(w, h, undefined, undefined, gl.LINEAR); this.tDep = depth(); this.fCopy = framebuffer(gl, [this.tCol], this.tDep);
-    this.sw = Math.ceil(w / this.q.span); this.sh = Math.ceil(h / this.q.span); this.tSpan = this.rt(this.sw, this.sh); this.fSpan = framebuffer(gl, [this.tSpan]);
-    this.tDrop = this.rt(w, h); this.tDropD = depth(); this.fDrop = framebuffer(gl, [this.tDrop], this.tDropD);
+    v.tCol = this.rt(w, h, undefined, undefined, gl.LINEAR); v.tDep = depth(); v.fCopy = framebuffer(gl, [v.tCol], v.tDep);
+    v.sw = Math.ceil(w / this.q.span); v.sh = Math.ceil(h / this.q.span); v.tSpan = this.rt(v.sw, v.sh); v.fSpan = framebuffer(gl, [v.tSpan]);
+    v.tDrop = this.rt(w, h); v.tDropD = depth(); v.fDrop = framebuffer(gl, [v.tDrop], v.tDropD);
   }
 
   // src holds the finished scene (colour and depth); water and glass are drawn back into it.
-  draw(src, w, h, cam, common, o, inv) {
+  draw(src, w, h, cam, common, o, inv, mirror = false) {
     const gl = this.gl, r = this.r, { eye, vp, view, near, far } = cam, right = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]], pix = r.pix;
-    this.resize(w, h);
+    const v = this.views[mirror ? 1 : 0]; this.resize(v, w, h);
     const f = this.field, trace = this.traceUniforms(o.floor);
     // screen rectangle that can hold any of it
     let x0 = 1, y0 = 1, x1 = -1, y1 = -1; const pts = [], corner = (a, b) => { for (let i = 0; i < 8; i++) pts.push([0, 1, 2].map((k) => ((i >> k) & 1 ? b[k] : a[k]))); };
@@ -149,25 +155,25 @@ export class Water {
     const px = (v, n) => Math.min(n, Math.max(0, (v * 0.5 + 0.5) * n)), sx = Math.floor(px(x0, w)), sy = Math.floor(px(y0, h)), sw = Math.ceil(px(x1, w)) - sx, sh = Math.ceil(px(y1, h)) - sy;
     if (sw <= 0 || sh <= 0) return;
 
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.fCopy); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, v.fCopy); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     r.post.state(); gl.bindVertexArray(this.vao);
     const pts2 = { ...trace, uPart: 0, uViewProj: vp, uEye: eye, uRight: right, uUp: up, uPixel: pix * (r.vh / h) };
     bind(gl, 0, gl.TEXTURE_2D, this.tPart || r.textiles.white);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fDrop); gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, v.fDrop); gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (this.n) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); this.use(this.pDrop, pts2); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.n * 4); gl.disable(gl.DEPTH_TEST); }
     if (f) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fSpan); gl.viewport(0, 0, this.sw, this.sh); gl.clearColor(1e4, 1e4, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, v.fSpan); gl.viewport(0, 0, v.sw, v.sh); gl.clearColor(1e4, 1e4, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND); gl.blendEquation(gl.MIN); gl.blendFunc(gl.ONE, gl.ONE);
-      this.use(this.pSpan, { ...pts2, uRad: 1.75 * this.d, uPixel: pix * (r.vh / this.sh) }); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.n);
+      this.use(this.pSpan, { ...pts2, uRad: 1.75 * this.d, uPixel: pix * (r.vh / v.sh) }); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.n);
       gl.disable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD);
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, src); gl.viewport(0, 0, w, h); gl.enable(gl.SCISSOR_TEST); gl.scissor(sx, sy, sw, sh);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.depthMask(true);
-    bind(gl, 0, gl.TEXTURE_2D, this.tCol); bind(gl, 1, gl.TEXTURE_2D, this.tDep); bind(gl, 2, gl.TEXTURE_2D, this.tSpan); bind(gl, 3, gl.TEXTURE_2D, this.tDrop); bind(gl, 4, gl.TEXTURE_2D, this.tField || r.textiles.white);
+    bind(gl, 0, gl.TEXTURE_2D, v.tCol); bind(gl, 1, gl.TEXTURE_2D, v.tDep); bind(gl, 2, gl.TEXTURE_2D, v.tSpan); bind(gl, 3, gl.TEXTURE_2D, v.tDrop); bind(gl, 4, gl.TEXTURE_2D, this.tField || r.textiles.white);
     bind(gl, 7, gl.TEXTURE_2D, r.keyTex, r.cmp); bind(gl, 8, gl.TEXTURE_2D, r.keyTex); bind(gl, 9, gl.TEXTURE_2D, r.domeTex, r.cmp); bind(gl, 10, gl.TEXTURE_CUBE_MAP, r.cubeEnv); bind(gl, 12, gl.TEXTURE_2D, r.domeTex); bind(gl, 13, gl.TEXTURE_2D, this.causticTex);
     const L = this.look, F = r.env.floor;
-    this.use(this.pWater, {
+    this.use(mirror ? this.pMirror : this.pWater, {
       ...common, ...r.envU, ...r.back, ...trace, uScene: 0, uSceneZ: 1, uSpan: 2, uDrops: 3, uField: 4, uEye: eye, uViewProj: vp, uInvViewProj: inv, uRes: [w, h], uRight: right, uUp: up, uPixel: pix * (r.vh / h),
       uFloorLit: r.back.uSkyShow ? r.avgIrr.map((v, k) => (v * F.color[k]) / Math.PI) : r.back.uBackLow, uScatter: L.scatter, uFoamCol: L.foamCol, uMurk: L.cloud, uFoam: L.foam, uGlass: this.tank ? 1 : 0, uWet: f ? 1 : 0, uFade: r.env.fade, uNear: near, uFar: far, uHi: this.hi || [0, 0, 0],
     });

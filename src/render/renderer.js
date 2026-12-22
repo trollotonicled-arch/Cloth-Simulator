@@ -488,6 +488,7 @@ export class Renderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fMir); gl.viewport(0, 0, this.mw, this.mh); gl.depthMask(true); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const me = [eye[0], -eye[1], eye[2]], mvp = mul(proj, mv);
       this.drawSolids(mvp, me, common, true, proj); this.drawCloth(mvp, me, common, true);
+      if (wet) this.water.draw(this.fMir, this.mw, this.mh, { eye: me, vp: mvp, view: mv, near, far }, common, o, invert(mvp), true);
       bind(gl, 11, gl.TEXTURE_2D, this.tMir); gl.generateMipmap(gl.TEXTURE_2D);
     }
 

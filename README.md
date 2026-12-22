@@ -71,7 +71,6 @@ npm run build:solver   # recompiles the C solver (needs clang with wasm32 and wa
 - Water costs more than cloth. The automatic mesh setting also picks how finely the water is divided; the Water tab can make it coarser or finer.
 - Water that meets very thin films breaks into drops about as large as its particles.
 - Undoing a cut mends the cloth but does not put spilled water back. Restart the scene (`R`) for that.
-- The reflection of the scene in shiny floors leaves out the water.
 - Self-collision works between mesh points, so fast or very fine folds can sometimes pass through each other. More solver steps help.
 - Undo restores the cloth as it was before a cut. It does not undo tears.
 - 65 thousand points is the finest mesh and will not run in real time on most processors. The automatic setting picks a size that does.

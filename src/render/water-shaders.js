@@ -246,7 +246,14 @@ float viewZ(float z) { return 2.0 * uNear * uFar / (uFar + uNear - (z * 2.0 - 1.
 vec3 toScreen(vec3 p) { vec4 q = uViewProj * vec4(p, 1.0); return vec3(q.xy / q.w * 0.5 + 0.5, q.w); }
 bool onScreen(vec3 q) { return q.z > 0.02 && all(greaterThan(q.xy, vec2(0.002))) && all(lessThan(q.xy, vec2(0.998))); }
 float sceneZ(vec2 uv) { return viewZ(texelFetch(uSceneZ, ivec2(uv * uRes), 0).r); }
+#ifdef MIRROR
+// The mirror image holds objects only (alpha = coverage) and never the floor itself.
+vec3 sceneCol(vec2 uv) { vec4 c = textureLod(uScene, uv, 0.0); return min(c.rgb + (1.0 - c.a) * uFloorLit, vec3(40.0)); }
+vec3 floorCol(vec3 q) { return uFloorLit; }
+#else
 vec3 sceneCol(vec2 uv) { return min(textureLod(uScene, uv, 0.0).rgb, vec3(40.0)); }
+vec3 floorCol(vec3 q) { return onScreen(q) ? sceneCol(q.xy) : uFloorLit; }
+#endif
 
 vec3 sky(vec3 d, bool mirror) { return mirror ? envSpec(d, 0.0) : min(backdrop(d), vec3(40.0)); }
 // What a ray sees after it has left the water: the rendered picture where it can answer, the set around it otherwise.
@@ -299,8 +306,8 @@ int inside(vec3 o, vec3 d, float jitter, out float t, out vec3 n, out vec3 c, ou
         t = b; c = sceneCol(toScreen(o + d * b).xy); return 2;
       }
     }
-    if (low) { c = onScreen(q) ? sceneCol(q.xy) : uFloorLit; return 2; }
-    if (wall) { n = m1; if (n.y < -0.5) { c = onScreen(q) ? sceneCol(q.xy) : uFloorLit; return 2; } if (n.y > 0.5) n = vec3(0.0); else return 1; w1 = 1e9; }
+    if (low) { c = floorCol(q); return 2; }
+    if (wall) { n = m1; if (n.y < -0.5) { c = floorCol(q); return 2; } if (n.y > 0.5) n = vec3(0.0); else return 1; w1 = 1e9; }
     vec2 f = phi(p); froth += f.y * s;
     if (f.x > 0.0) { t = refine(o, d, tp, t, -1e-4, f.x); n = -slope(o + d * t); return 0; }
     tp = t; t += s;
@@ -314,7 +321,12 @@ void main() {
   ivec2 px = ivec2(gl_FragCoord.xy); vec2 uv = gl_FragCoord.xy / uRes;
   vec4 far = uInvViewProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0); vec3 o = uEye, d = normalize(far.xyz / far.w - o);
   float z = texelFetch(uSceneZ, px, 0).r; vec4 sp = uInvViewProj * vec4(vec3(uv, z) * 2.0 - 1.0, 1.0); float ts = z >= 0.99998 ? 1e3 : length(sp.xyz / sp.w - o);
-  vec3 bg = texelFetch(uScene, px, 0).rgb, acc = vec3(0.0), T = vec3(1.0); float hit = -1.0;
+  vec4 back = texelFetch(uScene, px, 0); vec3 bg = back.rgb, acc = vec3(0.0), T = vec3(1.0); float hit = -1.0, t00 = 0.0;
+  #ifdef MIRROR
+  // the mirrored eye sits below the floor: nothing counts before the ray has come up through it
+  if (d.y < 1e-4) discard;
+  t00 = max((uFloorY - o.y) / d.y, 0.0) + 1e-4;
+  #endif
   float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy), jit = uPhoto == 1 ? noise : 0.5;
   bool any_ = false;
 
@@ -323,7 +335,7 @@ void main() {
   if (uGlass > 0.5) {
     float wall = uTankB.w, t0, t1; vec3 n0, n1, lo = uTankA.xyz - vec3(wall, 0.0, wall), hi = uTankB.xyz + vec3(wall, 0.0, wall);
     tankSpan(o, d, lo, hi, t0, n0, t1, n1);
-    if (t0 < 1e8 && t0 > 0.0 && t0 < ts - 0.0005) {
+    if (t0 < 1e8 && t0 > t00 && t0 < ts - 0.0005 && n0.y > -0.5) {
       any_ = true; vec3 p = o + d * t0; float w = uPixel * t0;
       if (n0.y > 0.5) {
         // looking down on the rim: polished edges of the four panes
@@ -346,9 +358,9 @@ void main() {
   if (uWet > 0.5) {
     ivec2 sz = textureSize(uSpan, 0); vec2 g = uv * vec2(sz) - 0.5; ivec2 g0 = ivec2(floor(g)); vec2 r = vec2(1e4, 0.0);
     for (int i = 0; i < 4; i++) { vec2 v = texelFetch(uSpan, clamp(g0 + ivec2(i & 1, i >> 1), ivec2(0), sz - 1), 0).rg; r = vec2(min(r.x, v.x), min(r.y, v.y)); }
-    if (r.y < 0.0) wet = toWater(o, d, r.x, min(-r.y, ts), MARCH, th, n, skim);
+    if (r.y < 0.0) wet = toWater(o, d, max(r.x, t00), min(-r.y, ts), MARCH, th, n, skim);
   }
-  vec4 drop = texelFetch(uDrops, px, 0); bool bead = drop.z > 0.0 && drop.z < ts + drop.w * 0.6 && (!wet || drop.z < th);
+  vec4 drop = texelFetch(uDrops, px, 0); bool bead = drop.z > t00 && drop.z < ts + drop.w * 0.6 && (!wet || drop.z < th);
   float edge = !wet && !bead && skim < uPixel ? 1.0 - skim / uPixel : 0.0;        // coverage of a silhouette that grazes the pixel
 
   if (bead) {
@@ -404,6 +416,10 @@ void main() {
     if (p1 < ts) { float F = fresnel(sat(dot(d, e1)), 1.0 / 1.5); F = 2.0 * F / (1.0 + F); acc += T * F * envSpec(reflect(d, -e1), 0.03) * 0.8; T *= (1.0 - F) * vec3(0.975, 0.992, 0.985); }
     acc += T * bg;
   }
+  #ifdef MIRROR
+  frag = vec4(min(acc, vec3(40.0)), 1.0 - T.g * (1.0 - back.a));      // premultiplied, like the clear parts around it
+  #else
   frag = vec4(min(acc, vec3(40.0)), 1.0);
+  #endif
   if (hit > 0.0) { vec4 c = uViewProj * vec4(o + d * hit, 1.0); gl_FragDepth = clamp(c.z / c.w * 0.5 + 0.5, 0.0, 1.0); } else gl_FragDepth = z;
 }`;

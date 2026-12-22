@@ -9,7 +9,7 @@ const STRIPS = [
   { ch: 1, color: '#eb6263', name: 'Blood pressure', trace: 'Pressure in the aorta', span: 4, fit: [60, 130], unit: 'mmHg', val: (r) => `${r.sbp}/${r.dbp}`, at: (v) => `${v.toFixed(0)} mmHg` },
   { ch: 2, color: '#00a888', name: 'Oxygen', trace: 'Finger pulse', span: 4, lo: -0.05, hi: 1.15, unit: '%', val: (r) => r.spo2, at: (v) => `${(v * 100).toFixed(0)}% of full scale` },
   { ch: 3, color: '#d28e05', name: 'Breathing', trace: 'Air in the lungs', span: 16, fit: [0, 0.9], unit: '/min', val: (r) => (r.hold ? 'held' : r.rr), at: (v) => `${v.toFixed(2)} l above rest` },
-  { ch: 5, color: '#9887ef', name: 'Brain', trace: 'Electroencephalogram', span: 4, lo: -1.6, hi: 1.6, unit: '', val: (r) => (r.asleep ? 'asleep' : r.arousal > 0.72 ? 'alert' : r.arousal > 0.42 ? 'active' : 'calm'), at: (v) => `${(v * 50).toFixed(0)} \u00b5V` },
+  { ch: 5, color: '#9887ef', name: 'Brain', trace: 'Electroencephalogram', span: 4, lo: -1.6, hi: 1.6, unit: '', val: (r) => (r.out > 0 ? 'out cold' : r.asleep ? 'asleep' : r.arousal > 0.72 ? 'alert' : r.arousal > 0.42 ? 'active' : 'calm'), at: (v) => `${(v * 50).toFixed(0)} \u00b5V` },
 ];
 const TABLE = [
   ['Heart and vessels', [['Blood pumped', 'co', 'l/min', 1], ['Per beat', 'sv', 'ml'], ['Emptied per beat', 'ef', '%'], ['Mean pressure', 'map', 'mmHg']]],
@@ -23,6 +23,7 @@ const TABLE = [
 export function explain(b) {
   const r = b.report, cold = r.shiver > 12, wet = r.sweat > 0.25;
   if (r.hold) return r.spo2 < 90 ? `Holding for ${r.hold} s. Oxygen is running low and carbon dioxide (${r.paco2} mmHg) forces the next breath soon.` : `Holding for ${r.hold} s. Carbon dioxide builds up; that, more than low oxygen, makes the urge to breathe.`;
+  if (r.out > 0) return 'Knocked out: the waking brain is off for some seconds. Heart and breathing carry on.';
   if (b.limp) return 'Every muscle is relaxed. Heart and breathing carry on, run by the brainstem.';
   if (b.state === 'down') return 'On the ground, bracing and getting ready to stand up.';
   if (b.state === 'rise') return 'Getting up. Blood sinks to the legs, so the heart speeds up to keep the pressure.';

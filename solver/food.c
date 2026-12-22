@@ -31,10 +31,10 @@ static float PLQ[MAXPC][12];    // liquid around a piece: level, share covered, 
 static float PDR[MAXPC][3];     // momentum owed to that liquid
 
 static float KSD[MAXKIND * KINDCELLS]; static float KSM[MAXKIND][8];   // fields; nx ny nz ox oy oz h
-static float VGI[MAXVES][64]; static float VGR[MAXVES * VESCELLS]; static float VGM[MAXVES][8];      // vessel profiles over (radius, height): nr ny h y0
+static float VGI[MAXVES][64]; static float VGR[MAXVES * VESCELLS], VHR[MAXVES * VESCELLS]; static float VGM[MAXVES][8];      // vessel profiles over (radius, height): nr ny h y0
 static float FEV[MAXEV][12]; static int nEV;                           // what happened: type, piece, point and direction in its frame, strength
 
-typedef struct { int a, b; vec3 ra, n; float off, mu, al, ln, vn; } FCon;    // b: a piece, -1 the floor, -2 - k collider k. n and off live in b's frame
+typedef struct { int a, b, hard; vec3 ra, n; float off, mu, al, ln, vn; } FCon;    // hard: 1 the hollow that the piece lies in, 2 the lid. b: a piece, -1 the floor, -2 - k collider k. n and off live in b's frame
 static FCon FCC[MAXFC2]; static int nFCC;
 
 static int fgP = -1; static vec3 fgL, fgT; static float fgK;           // the piece in hand
@@ -44,8 +44,12 @@ static float mlHit;
 static float PIS[MAXPC];         // how fast a piece came down on the cloth
 static float PVP[MAXPC], PVC[MAXPC];      // speed before the contacts act, and the most that a piece stuck inside another may have after them
 static uint8_t PIN[MAXPC];      // the vessel that a piece lies in, + 1
+static uint8_t POUT[MAXPC]; static vec3 POX[MAXPC];      // the vessel that a piece stands beside, + 1, and where it was then
 EXPORT(ptrPIN) void *ptrPIN(void) { return PIN; }
-static float BLD[12];           // blender: on, collider of the jar, height of the blades, radius, spin (rad/s), grip, half height
+static uint8_t GLU[MAXPC]; static vec3 GLP[MAXPC];      // baked onto a vessel, + 1, and where on it
+EXPORT(pieceGlue) void pieceGlue(int i, int k, float x, float y, float z) { GLU[i] = (uint8_t)(k + 1); GLP[i] = v3(x, y, z); }
+static float BLD[12];           // blender: on, collider of the jar, height of the blades, radius, spin (rad/s), grip, half height, -, height of the closed lid (0: off), its collider + 1, how far the lid still stands open
+static float lidY; static int lidded, latched;
 static float HEAT[8];           // hot plate: on, height, radius, temperature, x, z, rate
 
 EXPORT(ptrPB) void *ptrPB(void) { return FD; }
@@ -60,6 +64,7 @@ EXPORT(ptrPLQ) void *ptrPLQ(void) { return PLQ; }
 EXPORT(ptrKSD) void *ptrKSD(void) { return KSD; }
 EXPORT(ptrKSM) void *ptrKSM(void) { return KSM; }
 EXPORT(ptrVGR) void *ptrVGR(void) { return VGR; }
+EXPORT(ptrVHR) void *ptrVHR(void) { return VHR; }
 EXPORT(ptrVGM) void *ptrVGM(void) { return VGM; }
 EXPORT(ptrFEV) void *ptrFEV(void) { return FEV; }
 EXPORT(ptrBLD) void *ptrBLD(void) { return BLD; }
@@ -89,7 +94,7 @@ static void pieceShape(int i) {
   F[0] = 1 + e[0]; F[4] = 1 + e[1]; F[8] = 1 + e[2]; F[1] = F[3] = e[3]; F[2] = F[6] = e[4]; F[5] = F[7] = e[5];
   inv3(F, PFI[i]);
 }
-EXPORT(pieceShaped) void pieceShaped(int i) { pieceShape(i); }
+EXPORT(pieceShaped) void pieceShaped(int i) { POUT[i] = GLU[i] = 0; pieceShape(i); }
 
 // ------------------------------------------------------------------ fields --
 
@@ -128,6 +133,14 @@ static float pieceDist(int i, vec3 p, vec3 *n) {
 }
 
 // Wall of a vessel, a surface of revolution around y. Negative inside the material.
+static float pieceCore(int i) {      // radius of the ball round its centre that fits inside
+  vec3 n, o = v3(0, 0, 0); if (pieceDist(i, o, &n) >= 0) return 0; float r = FD[i][PB_R];
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+    vec3 d = v3(x, y, z); float l = len3(d); if (l == 0) continue; d = mul3(d, 1 / l); if (pieceDist(i, mul3(d, r), &n) <= 0) continue;
+    float a = 0, b = r; for (int k = 0; k < 6; k++) { float m = 0.5f * (a + b); if (pieceDist(i, mul3(d, m), &n) > 0) b = m; else a = m; } r = a;
+  }
+  return r;
+}
 static float vesselDist(int k, vec3 p, vec3 *n) {
   const float *M = VGM[k]; float r = f_sqrt(p.x * p.x + p.z * p.z), ih = 1.0f / M[2], x = r * ih, y = (p.y - M[3]) * ih, out = 0;
   int nr = (int)M[0], ny = (int)M[1];
@@ -139,17 +152,30 @@ static float vesselDist(int k, vec3 p, vec3 *n) {
   *n = v3(p.x * ir, gy * l, p.z * ir); return y0 + gy * fy + out * M[2];
 }
 
+// Room between a point in the hollow of a vessel and its wall. Everything that is not hollow counts as wall, however deep, so
+// what lies in a glass always finds its way back into it.
+static float wellDist(int k, vec3 p, vec3 *n) {
+  const float *M = VGM[k]; float r = f_sqrt(p.x * p.x + p.z * p.z), ih = 1.0f / M[2], x = r * ih, y = (p.y - M[3]) * ih, out = 0;
+  int nr = (int)M[0], ny = (int)M[1];
+  if (x > nr - 1.001f) { out += x - (nr - 1.001f); x = nr - 1.001f; }
+  if (y < 0) { out -= y; y = 0; } else if (y > ny - 1.001f) { out += y - (ny - 1.001f); y = ny - 1.001f; }
+  int ix = (int)x, iy = (int)y; float fx = x - ix, fy = y - iy; const float *b = VHR + k * VESCELLS + iy * nr + ix;
+  float a0 = b[0], a1 = b[1], b0 = b[nr], b1 = b[nr + 1], gr = (a1 - a0) * (1 - fy) + (b1 - b0) * fy, y0 = a0 + (a1 - a0) * fx, y1 = b0 + (b1 - b0) * fx, gy = y1 - y0;
+  float l = f_sqrt(gr * gr + gy * gy), d = y0 + gy * fy; if (l < 1e-9f) { gr = -1; gy = 0; l = 1; }
+  float ir = gr / l / (r + 1e-9f); *n = v3(p.x * ir, gy / l, p.z * ir); return d < 0 ? d - out * M[2] : d + out * M[2];
+}
+
 // ------------------------------------------------------------------ pieces --
 
 EXPORT(foodReset) void foodReset(void) {
-  nPc = 0; nFCC = 0; nEV = 0; fgP = -1;
+  nPc = 0; nFCC = 0; nEV = 0; fgP = -1; lidded = latched = 0;
   for (int i = 0; i < MAXPC; i++) { FD[i][PB_ON] = 0; CO[MAXCOL + i][25] = 0; }
   for (int a = 0; a < 12; a++) BLD[a] = 0; for (int a = 0; a < 8; a++) ML[a] = 0; for (int a = 0; a < 8; a++) HEAT[a] = 0;
 }
 EXPORT(foodCount) void foodCount(int n) { nPc = n > MAXPC ? MAXPC : n; }
 EXPORT(foodWake) void foodWake(void) { for (int i = 0; i < nPc; i++) FD[i][PB_REST] = 0; }
 EXPORT(foodGrab) void foodGrab(int i, float x, float y, float z, float k) {
-  fgP = i; if (i < 0) return; vec3 r = sub3(v3(x, y, z), pX(i)); fgL = qrotInv(FD[i] + PB_QX, r); fgT = v3(x, y, z); fgK = k; FD[i][PB_REST] = 0;
+  fgP = i; if (i < 0) return; GLU[i] = 0; vec3 r = sub3(v3(x, y, z), pX(i)); fgL = qrotInv(FD[i] + PB_QX, r); fgT = v3(x, y, z); fgK = k; FD[i][PB_REST] = 0;
 }
 EXPORT(foodDrag) void foodDrag(float x, float y, float z) { fgT = v3(x, y, z); if (fgP >= 0) FD[fgP][PB_REST] = 0; }
 
@@ -185,12 +211,14 @@ static void foodBegin(float dt) {
 
 INLINE int asleep(int i) { return FD[i][PB_REST] > 0.6f; }
 
+static void glued(int i) { int k = GLU[i] - 1; float *b = FD[i]; vec3 x = add3(v3(cPos[k][0], cPos[k][1], cPos[k][2]), qrot(cRot[k], GLP[i])); b[PB_X] = x.x; b[PB_Y] = x.y; b[PB_Z] = x.z; for (int a = 0; a < 4; a++) b[PB_QX + a] = cRot[k][a]; }
 static void foodPredict(float h) {
   float g = PR[PR_GRAVITY];
   for (int i = 0; i < nPc; i++) {
     float *b = FD[i]; if (b[PB_ON] < 0.5f) continue;
     PPX[i] = pX(i); for (int a = 0; a < 4; a++) PPQ[i][a] = b[PB_QX + a];
     for (int a = 0; a < 6; a++) PSN[i][a] = 0;
+    if (GLU[i]) { glued(i); continue; }
     if (asleep(i)) { b[PB_VX] = b[PB_VY] = b[PB_VZ] = b[PB_WX] = b[PB_WY] = b[PB_WZ] = 0; continue; }
     // cloth and spaghetti push back
     int k = MAXCOL + i; float im = PIM[i] / h; vec3 T = v3(cTrq[k][0] / h, cTrq[k][1] / h, cTrq[k][2] / h), dw = iinv(i, T);
@@ -230,7 +258,7 @@ static void foodPredict(float h) {
 }
 
 static void addCon(int a, int b, vec3 ra, vec3 n, float off, float mu, float al) {
-  if (nFCC >= MAXFC2) return; FCon *c = FCC + nFCC++; c->a = a; c->b = b; c->ra = ra; c->n = n; c->off = off; c->mu = mu; c->al = al; c->ln = 0; c->vn = 0;
+  if (nFCC >= MAXFC2) return; FCon *c = FCC + nFCC++; c->a = a; c->b = b; c->hard = 0; c->ra = ra; c->n = n; c->off = off; c->mu = mu; c->al = al; c->ln = 0; c->vn = 0;
 }
 INLINE float softness(int i) { float L = FD[i][PB_R]; return 1.0f / (f_max(FD[i][PB_E], 2000.0f) * L * 1.2f); }     // metres per newton of one contact
 
@@ -241,23 +269,49 @@ INLINE void part(const float *q, vec3 rel, vec3 l, vec3 *n, float d) {
 }
 // Lists every point of a piece that may touch something before the next refresh.
 static float hollow(int id, float y);
-// A piece leaves a glass over its rim and no other way, however hard it is thrown about.
-static void foodKeep(float dt) {
-  int jar = BLD[0] > 0.5f && BLD[8] > 0 ? (int)BLD[1] : -1;
+// The lid comes down on whatever still sticks out of the jar and sinks as fast as that gives way.
+static void lidMove(float dt) {
+  if (!(BLD[8] > 0)) { lidded = latched = 0; BLD[10] = 0; return; }
+  int jar = (int)BLD[1]; const float *c = CO[jar]; vec3 cp = v3(cPos[jar][0], cPos[jar][1], cPos[jar][2]); float top = BLD[8], in = sqr(hollow((int)c[1], VGM[(int)c[1]][5] - 0.0005f));
   for (int i = 0; i < nPc; i++) {
-    float *b = FD[i]; if (b[PB_ON] < 0.5f) { PIN[i] = 0; continue; }
-    if (jar >= 0 && i != fgP) {      // the lid is on: it presses down whatever still sticks out, and nothing gets past it
-      vec3 cp = v3(cPos[jar][0], cPos[jar][1], cPos[jar][2]), l = qrotInv(cRot[jar], sub3(pX(i), cp)); float lid = BLD[8] - 0.4f * f_min(cRad[MAXCOL + i], 0.03f);
-      if (l.x * l.x + l.z * l.z < sqr(hollow((int)CO[jar][1], BLD[8] - 0.01f)) && l.y > 0 && l.y < BLD[8] + 0.12f) { int was = PIN[i] == jar + 1; PIN[i] = (uint8_t)(jar + 1); if (l.y > lid) { l.y = f_max(lid, l.y - (was && l.y < BLD[8] + 0.01f ? 9.0f : 0.8f) * dt); vec3 w = add3(cp, qrot(cRot[jar], l)); b[PB_X] = w.x; b[PB_Y] = w.y; b[PB_Z] = w.z; if (b[PB_VY] > -0.2f) b[PB_VY] = -0.2f; piecePublish(i); } if (l.y > BLD[8] - 0.01f) continue; }
-    }
+    float *b = FD[i]; if (b[PB_ON] < 0.5f || i == fgP) continue; vec3 l = qrotInv(cRot[jar], sub3(pX(i), cp)); if (l.x * l.x + l.z * l.z > in || l.y < 0 || l.y > BLD[8] + 0.16f) continue;
+    if (!lidded) PIN[i] = (uint8_t)(jar + 1); if (PIN[i] != jar + 1 || l.y + cRad[MAXCOL + i] < top) continue;
+    for (int k = 0, np = (int)b[PB_NPOINT]; k < np; k++) { vec3 w = add3(l, qrotInv(cRot[jar], qrot(b + PB_QX, m3(PFM[i], v3(PPT[i][k][0], PPT[i][k][1], PPT[i][k][2]))))); if (w.y > top) top = w.y; }
+  }
+  if (latched) lidY = BLD[8]; else if (!lidded) { lidded = 1; lidY = top; } else { float to = lidY - 0.45f * dt; lidY = to > top - 0.004f ? to : f_min(top - 0.004f, lidY + 0.45f * dt); if (lidY <= BLD[8] + 0.0005f) { lidY = BLD[8]; latched = 1; } }
+  BLD[10] = lidY - BLD[8]; if (BLD[10] > 0.0005f) foodWake();
+}
+// How far a piece still reaches beyond its contact points.
+INLINE float slack(int i) { return f_max(PPT[i][0][3], 0); }
+// Something baked in its tin (a negative value) clings to the wall and may press into it that far; the bottom still carries it.
+INLINE float slackAt(int i, vec3 n) { float s = PPT[i][0][3]; return s < 0 && n.y > 0.9f ? 0 : s; }
+INLINE int underLid(int k) { return lidded && k == (int)BLD[1]; }
+// Room for a point of a piece in vessel k, in the frame of the vessel. The lid's skirt guides what still stands above the rim.
+INLINE float wellAt(int k, vec3 l, vec3 *n) {
+  int id = (int)CO[k][1]; float rim = VGM[id][5]; if (l.y < rim) return wellDist(id, l, n);
+  if (!underLid(k)) return 1; float r = f_sqrt(l.x * l.x + l.z * l.z); *n = v3(-l.x / (r + 1e-9f), 0, -l.z / (r + 1e-9f)); return VGI[id][63] - r;
+}
+// Which vessel a piece lies in. It gets in and out over the rim and no other way, however hard it is thrown about.
+static void foodKeep(float dt) {
+  for (int i = 0; i < nPc; i++) {
+    float *b = FD[i]; if (b[PB_ON] < 0.5f) { PIN[i] = 0; POUT[i] = 0; continue; }
     if (PIN[i]) {
-      int k = PIN[i] - 1; const float *c = CO[k]; if (k >= nCol || c[0] != 6 || c[25] < 0.5f || i == fgP) { PIN[i] = 0; continue; }
-      const float *M = VGM[(int)c[1]]; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), l = qrotInv(cRot[k], sub3(pX(i), cp)); if (l.y >= M[5]) { PIN[i] = 0; continue; }
+      int k = PIN[i] - 1; const float *c = CO[k]; if (k >= nCol || c[0] != 6 || c[25] < 0.5f) { PIN[i] = 0; continue; }
+      const float *M = VGM[(int)c[1]]; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), l = qrotInv(cRot[k], sub3(pX(i), cp)); if (l.y >= M[5]) { if (!underLid(k)) PIN[i] = 0; continue; }
       float y = f_max(l.y, M[4] + 0.002f), R = f_max(hollow((int)c[1], y) - 0.002f, 0.001f), r = f_sqrt(l.x * l.x + l.z * l.z); if (r <= R && y == l.y) continue;
       if (r > R) { l.x *= R / r; l.z *= R / r; } l.y = y; vec3 w = add3(cp, qrot(cRot[k], l)); b[PB_X] = w.x; b[PB_Y] = w.y; b[PB_Z] = w.z; b[PB_VX] *= 0.2f; b[PB_VY] *= 0.2f; b[PB_VZ] *= 0.2f; piecePublish(i);
-    } else for (int k = 0; k < nCol; k++) {
-      const float *c = CO[k]; if (c[0] != 6 || c[25] < 0.5f) continue; const float *M = VGM[(int)c[1]];
-      vec3 l = qrotInv(cRot[k], sub3(pX(i), v3(cPos[k][0], cPos[k][1], cPos[k][2]))); if (l.y < M[4] + 0.002f || l.y > M[5] - 0.004f) continue; float R = hollow((int)c[1], l.y) - 0.002f; if (l.x * l.x + l.z * l.z < R * R) { PIN[i] = (uint8_t)(k + 1); break; }
+    } else {
+      int out = 0;
+      for (int k = 0; k < nCol; k++) {
+        const float *c = CO[k]; if (c[0] != 6 || c[25] < 0.5f) continue; const float *M = VGM[(int)c[1]];
+        vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), l = qrotInv(cRot[k], sub3(pX(i), cp)); if (l.y < M[4] - 0.03f || l.y > M[5] - 0.004f) continue; float r2 = l.x * l.x + l.z * l.z, R = hollow((int)c[1], l.y) - 0.002f;
+        if (l.y > M[4] + 0.002f && R > 0 && r2 < R * R) {
+          if (POUT[i] != k + 1) { PIN[i] = (uint8_t)(k + 1); break; }
+          // it came through the wall: back to where it was a moment ago
+          out = k + 1; b[PB_X] = POX[i].x; b[PB_Y] = POX[i].y; b[PB_Z] = POX[i].z; b[PB_VX] *= -0.2f; b[PB_VY] *= 0.5f; b[PB_VZ] *= -0.2f; piecePublish(i);
+        } else if (r2 < sqr(cRad[k] + 0.1f)) out = k + 1;
+      }
+      POUT[i] = (uint8_t)out; if (out) POX[i] = pX(i);
     }
   }
 }
@@ -277,26 +331,36 @@ static void foodRefresh(float dt) {
       vec3 rel = sub3(x, v3(cPos[k][0], cPos[k][1], cPos[k][2])); float S = cRad[k] + R + 0.01f; if (d3(rel, rel) < S * S) { b[PB_REST] = 0; si = 0; }
     }
     if (!si && fl && x.y < R + skin) for (int k = 0; k < np; k++) if (wp[k].y < skin) addCon(i, -1, rp[k], v3(0, 1, 0), 0, b[PB_MU] * PR[PR_FLOORFRIC] * 2.0f, al);
+    if (!si && fl && x.y < R + skin) { vec3 m = qrotInv(q, v3(0, -x.y, 0)), n; float e = pieceDist(i, m, &n); if (e < skin && e > -0.5f * R) addCon(i, -1, sub3(m, mul3(n, e)), v3(0, 1, 0), 0, b[PB_MU] * PR[PR_FLOORFRIC] * 2.0f, al); }
     if (!si) for (int k = 0; k < nCol; k++) {
       const float *c = CO[k]; if (c[25] < 0.5f || c[28] > 0.5f || (PIN[i] && k + 1 == (int)BLD[9])) continue;      // what is in the jar is kept in by foodKeep, not by the lid
       vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), rel = sub3(x, cp); float sk = skin + len3(v3(cVel[k][0], cVel[k][1], cVel[k][2])) * dt * 1.5f, Rk = cRad[k] + R + sk;
-      if (d3(rel, rel) > Rk * Rk) continue;
-      int thin = c[0] > 5.5f; vec3 n0; if (thin) shapeDist(c, qrotInv(cRot[k], rel), &n0);
+      if (d3(rel, rel) > Rk * Rk || GLU[i] == k + 1) continue;
+      if (PIN[i] == k + 1) {      // lying in this vessel: its hollow holds every point
+        int lid = underLid(k);
+        for (int j = 0; j < np; j++) {
+          vec3 l = qrotInv(cRot[k], sub3(wp[j], cp)), n; float d = wellAt(k, l, &n); d -= slackAt(i, n); if (d < sk) { addCon(i, -2 - k, rp[j], n, d3(n, l) - d, b[PB_MU] * f_min(c[19], 1.5f), 0); if (nFCC) FCC[nFCC - 1].hard = 1; }
+          if (lid && l.y > lidY - sk) { addCon(i, -2 - k, rp[j], v3(0, -1, 0), -lidY, b[PB_MU] * 0.4f, 0); if (nFCC) FCC[nFCC - 1].hard = 2; }
+        }
+      }
+      int in = PIN[i] == k + 1, thin = c[0] > 5.5f; vec3 n0; if (thin) shapeDist(c, qrotInv(cRot[k], rel), &n0);
       for (int j = 0; j < np; j++) {
-        vec3 l = qrotInv(cRot[k], sub3(wp[j], cp)), n; float d = shapeDist(c, l, &n);
+        vec3 l = qrotInv(cRot[k], sub3(wp[j], cp)), n; if (in && (l.y < VGM[(int)c[1]][5] || underLid(k))) continue; float d = shapeDist(c, l, &n);
         // through a thin wall: the centre of the piece tells which side it belongs to
         if (thin && d < 0) { vec3 m, lc = qrotInv(cRot[k], rel); float e = shapeDist(c, mul3(add3(l, lc), 0.5f), &m); if (e > 0 && d3(m, n) < 0) { n = m; d = -0.002f; } }
         if (d < sk) addCon(i, -2 - k, rp[j], n, d3(n, l) - d, b[PB_MU] * f_min(c[19], 1.5f), al);
       }
-      if (!thin && cRad[k] < R * 1.3f) {      // a mallet is smaller than the gaps between a melon's points: test its own nearest point too
+      if (!thin) {      // between its points a round piece would sink in: the nearest point of the other thing is tested as well
         vec3 l = qrotInv(cRot[k], rel), n; float d = shapeDist(c, l, &n); vec3 v = sub3(l, mul3(n, d)), m = qrotInv(q, sub3(add3(cp, qrot(cRot[k], v)), x)); float e = pieceDist(i, m, &n);
         if (d > 0 && e < sk && e > -0.5f * R) { vec3 nc = mul3(qrotInv(cRot[k], qrot(q, n)), -1); addCon(i, -2 - k, sub3(m, mul3(n, e)), nc, d3(nc, v), b[PB_MU] * f_min(c[19], 1.5f), al); }
       }
-      if (thin && R > 0.018f) {      // the rim against the flat sides of something large
-        const float *M = VGM[(int)c[1]]; float rr = VGI[(int)c[1]][63], ca = 1, sa = 0;
-        for (int j = 0; j < 24; j++) {
-          vec3 v = v3(rr * ca, M[5], rr * sa); float cn = ca * 0.9659258f - sa * 0.2588190f; sa = ca * 0.2588190f + sa * 0.9659258f; ca = cn; vec3 w = sub3(add3(cp, qrot(cRot[k], v)), x); if (d3(w, w) > (R + skin) * (R + skin)) continue;
-          vec3 l = qrotInv(q, w), n; float d = pieceDist(i, l, &n); if (d < skin && d > -0.012f) { vec3 nc = mul3(qrotInv(cRot[k], qrot(q, n)), -1); addCon(i, -2 - k, sub3(l, mul3(n, d)), nc, d3(nc, v), b[PB_MU] * f_min(c[19], 1.5f), al); }
+      if (thin && R > 0.012f) {      // the rim against the flat sides of something large: points along the part of it that faces the piece
+        const float *M = VGM[(int)c[1]]; float rr = VGI[(int)c[1]][63]; vec3 lc = qrotInv(cRot[k], rel); if (f_abs(lc.y - M[5]) < R + sk) {
+          float cl = f_sqrt(lc.x * lc.x + lc.z * lc.z), t = cl < 0.4f * rr ? 0.131f : f_min(0.131f, 1.3f * (R + 0.004f) / (rr * 24)), ct = 1 - t * t * 0.5f + t * t * t * t / 24, st = t - t * t * t / 6, ux = cl > 1e-5f ? lc.x / cl : 1, uz = cl > 1e-5f ? lc.z / cl : 0;
+          for (int side = -1; side < 2; side += 2) { float ca = ux, sa = uz; for (int j = side < 0; j < 25; j++) {
+            if (j) { float cn = ca * ct - sa * st * side; sa = sa * ct + ca * st * side; ca = cn; } vec3 v = v3(rr * ca, M[5], rr * sa), w = sub3(add3(cp, qrot(cRot[k], v)), x); if (d3(w, w) > (R + skin) * (R + skin)) continue;
+            vec3 l = qrotInv(q, w), n; float d = pieceDist(i, l, &n); if (d < skin && d > -0.012f) { vec3 nc = mul3(qrotInv(cRot[k], qrot(q, n)), -1); addCon(i, -2 - k, sub3(l, mul3(n, d)), nc, d3(nc, v), b[PB_MU] * f_min(c[19], 1.5f), al); }
+          } }
         }
       }
     }
@@ -335,9 +399,9 @@ static void foodSolve(float h) {
     vec3 rb = sub3(xa, org); float C = d3(n, rb) - c->off;
     if (C >= 0) continue;
     int sa = asleep(a), sb = b >= 0 ? asleep(b) : 1;
-    float wa = sa ? 0 : reach3(a, ra, n), wb = b >= 0 && !sb ? reach3(b, rb, n) : 0, al = c->al * ih2; if (wa + wb == 0) continue;
+    int ball = kc >= 0 && kc < MAXCOL && CO[kc][20] > 0.5f; float wa = sa ? 0 : reach3(a, ra, n), wb = b >= 0 && !sb ? reach3(b, rb, n) : ball ? 1.0f / f_max(CO[kc][21], 1e-3f) : 0, al = c->al * ih2; if (wa + wb == 0) continue;
     if (b >= 0 && C < -0.002f) { float m = f_max(f_max(PVP[a], PVP[b]), 0.03f); PVC[a] = PVC[a] > 1e8f ? m : f_max(PVC[a], m); PVC[b] = PVC[b] > 1e8f ? m : f_max(PVC[b], m); }
-    if (C < -0.006f) C = -0.006f;          // deep overlap is let out over several steps
+    if (C < -0.006f && !c->hard) C = -0.006f;          // deep overlap is let out over several steps
     float dl = (-C - al * c->ln) / (wa + wb + al); if (c->ln + dl < 0) dl = -c->ln; if (dl == 0) continue;
     c->ln += dl; vec3 p = mul3(n, dl), pv = v3(0, 0, 0);
     // friction acts on how far the contact has slid in this substep
@@ -346,18 +410,50 @@ static void foodSolve(float h) {
     else if (kc >= 0) { vec3 s = x3(v3(cAng[kc][0], cAng[kc][1], cAng[kc][2]), rb); db = v3((s.x + cVel[kc][0]) * h, (s.y + cVel[kc][1]) * h, (s.z + cVel[kc][2]) * h); }
     vec3 t = sub3(da, db); t = sub3(t, mul3(n, d3(t, n))); float tl = len3(t);
     if (tl > 1e-9f) {
-      vec3 u = mul3(t, 1.0f / tl); float wt = (sa ? 0 : reach3(a, ra, u)) + (b >= 0 && !sb ? reach3(b, rb, u) : 0), f = f_min(tl / wt, c->mu * c->ln); p = sub3(p, mul3(u, f * 0.7f));
+      vec3 u = mul3(t, 1.0f / tl); float wt = (sa ? 0 : reach3(a, ra, u)) + (b >= 0 && !sb ? reach3(b, rb, u) : ball ? wb : 0), f = f_min(tl / wt, c->mu * c->ln); p = sub3(p, mul3(u, f * 0.7f));
     }
     if (!sa) nudge(a, ra, p); if (b >= 0 && !sb) nudge(b, rb, mul3(p, -1));
-    if (b < 0 || C > -0.002f) { vec3 f = mul3(p, ih2); stress(a, ra, f); if (b >= 0) stress(b, rb, mul3(f, -1)); }      // parting after an overlap is no load on the food
-    if (kc >= 0 && CO[kc][20] > 0.5f) { cImp[kc][0] -= p.x; cImp[kc][1] -= p.y; cImp[kc][2] -= p.z; }
-    else if (kc >= 0) { HIT[kc][0] -= p.x / h; HIT[kc][1] -= p.y / h; HIT[kc][2] -= p.z / h; }
+    if (c->hard ? C > -0.004f : b < 0 || C > -0.002f) { vec3 f = mul3(p, ih2); stress(a, ra, f); if (b >= 0) stress(b, rb, mul3(f, -1)); }      // parting after an overlap is no load on the food
+    if (ball) for (int e = 0; e < 3; e++) { float q = (e == 0 ? p.x : e == 1 ? p.y : p.z) * wb; cPos[kc][e] -= q; CO[kc][22 + e] -= q / h; cVel[kc][e] = CO[kc][22 + e]; }      // each gives way by its own mass
+    else if (kc >= 0 && !c->hard) { float *H = HIT[kc]; H[0] -= p.x / h; H[1] -= p.y / h; H[2] -= p.z / h; H[6] += c->ln / h; if (CO[kc][0] == 6) { vec3 T = x3(rb, p); H[3] -= T.x / h; H[4] -= T.y / h; H[5] -= T.z / h; } }
     if (sa && b >= 0 && !sb) { vec3 v = v3(FD[b][PB_VX], FD[b][PB_VY], FD[b][PB_VZ]); if (d3(v, v) > 0.0025f) A[PB_REST] = 0; }
     if (b >= 0 && sb && !sa) { vec3 v = v3(A[PB_VX], A[PB_VY], A[PB_VZ]); if (d3(v, v) > 0.0025f) FD[b][PB_REST] = 0; }
   }
   if (fgP >= 0 && fgP < nPc && FD[fgP][PB_ON] > 0.5f) {
     vec3 r = qrot(FD[fgP] + PB_QX, fgL), d = sub3(fgT, add3(pX(fgP), r)); float l = len3(d);
     if (l > 1e-6f) { vec3 u = mul3(d, 1.0f / l); float w = reach3(fgP, r, u), s = f_min(l / (w + 1.0f / (fgK * FD[fgP][PB_MASS]) * ih2), FD[fgP][PB_MASS] * 90.0f * h * h); nudge(fgP, r, mul3(u, s)); }
+  }
+}
+
+// Moves a piece so that a point of it, r from its centre, comes d further along n. Such a correction is not motion.
+INLINE void shift(int i, vec3 r, vec3 n, float d) {
+  float *b = FD[i]; vec3 t = x3(r, n), w = iinv(i, t); float s = d / (PIM[i] + d3(t, w)); vec3 e = mul3(n, s * PIM[i]), u = mul3(w, s); float ul = len3(u); if (ul > 0.2f) u = mul3(u, 0.2f / ul);
+  b[PB_X] += e.x; b[PB_Y] += e.y; b[PB_Z] += e.z; PPX[i] = add3(PPX[i], e); turn3(b + PB_QX, u); turn3(PPQ[i], u);
+}
+// The last word in every step: no point of a piece stays inside a wall or above the lid.
+static void foodWell(void) {
+  for (int i = 0; i < nPc; i++) if (GLU[i] && FD[i][PB_ON] > 0.5f) glued(i);
+  for (int it = 0; it < 3; it++) { int left = 0; for (int q = 0; q < nFCC; q++) {
+    const FCon *c = FCC + q; if (!c->hard) continue; int i = c->a, k = -2 - c->b; float *b = FD[i]; if (asleep(i)) continue;
+    vec3 r = qrot(b + PB_QX, c->ra), l = qrotInv(cRot[k], sub3(add3(pX(i), r), v3(cPos[k][0], cPos[k][1], cPos[k][2]))), n; float d;
+    if (c->hard == 2) { d = lidY - l.y; n = v3(0, -1, 0); } else { d = wellAt(k, l, &n); d -= slackAt(i, n); }
+    if (d < -0.0001f) { left++; shift(i, r, qrot(cRot[k], n), -d); }
+  } if (!left) break; }
+}
+// Before the picture is taken every point gets this check, also those that no contact was listed for.
+static void foodWellAll(void) {
+  for (int i = 0; i < nPc; i++) {
+    float *b = FD[i]; int k = PIN[i] - 1; if (b[PB_ON] < 0.5f || GLU[i] || k < 0 || k >= nCol || CO[k][0] != 6) continue; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), n; int lid = underLid(k), np = (int)b[PB_NPOINT];
+    if (wellAt(k, qrotInv(cRot[k], sub3(pX(i), cp)), &n) > cRad[MAXCOL + i] + slack(i) && !lid) continue; int moved = 0;
+    for (int it = 0; it < 6; it++) {      // the worst point first
+      float worst = -0.0001f; vec3 wr = v3(0, 0, 0), wn = wr;
+      for (int j = 0; j < np; j++) {
+        vec3 r = qrot(b + PB_QX, m3(PFM[i], v3(PPT[i][j][0], PPT[i][j][1], PPT[i][j][2]))), l = qrotInv(cRot[k], sub3(add3(pX(i), r), cp)); float d = wellAt(k, l, &n); d -= slackAt(i, n); if (d < worst) { worst = d; wr = r; wn = n; }
+        if (lid && lidY - l.y < worst) { worst = lidY - l.y; wr = r; wn = v3(0, -1, 0); }
+      }
+      if (worst > -0.00015f) break; shift(i, wr, qrot(cRot[k], wn), -worst); moved = 1;
+    }
+    if (moved) piecePublish(i);
   }
 }
 
@@ -412,9 +508,11 @@ static void foodVelocities(float h) {
     float vn = d3(sub3(va, vb), n), out = c->vn < -0.3f ? -c->vn * A[PB_BOUNCE] : 0;
     if (vn > out + 0.02f || vn < out) {      // neither thrown out by overlap nor left without its bounce
       float dv = (vn > out + 0.02f && out == 0) ? f_max(out + 0.02f - vn, -0.5f * vn) : vn < out && out > 0 ? out - vn : 0; if (dv == 0) continue;
-      float wa = reach3(a, ra, n), wb = b >= 0 && !asleep(b) ? reach3(b, rb, n) : 0, j = dv / (wa + wb); vec3 p = mul3(n, j), dw = iinv(a, x3(ra, p));
+      int q = b < -1 ? -2 - b : -1, ball = q >= 0 && q < MAXCOL && CO[q][20] > 0.5f; float wa = reach3(a, ra, n), wb = b >= 0 && !asleep(b) ? reach3(b, rb, n) : ball ? 1.0f / f_max(CO[q][21], 1e-3f) : 0, j = dv / (wa + wb); vec3 p = mul3(n, j), dw = iinv(a, x3(ra, p));
       A[PB_VX] += p.x * PIM[a]; A[PB_VY] += p.y * PIM[a]; A[PB_VZ] += p.z * PIM[a]; A[PB_WX] += dw.x; A[PB_WY] += dw.y; A[PB_WZ] += dw.z;
-      if (wb > 0) { float *B = FD[b]; dw = iinv(b, x3(rb, p)); B[PB_VX] -= p.x * PIM[b]; B[PB_VY] -= p.y * PIM[b]; B[PB_VZ] -= p.z * PIM[b]; B[PB_WX] -= dw.x; B[PB_WY] -= dw.y; B[PB_WZ] -= dw.z; }
+      if (ball) for (int e = 0; e < 3; e++) { CO[q][22 + e] -= (e == 0 ? p.x : e == 1 ? p.y : p.z) * wb; cVel[q][e] = CO[q][22 + e]; }      // and the other side gets as much
+      else if (q >= 0 && !c->hard) { float *H = HIT[q]; H[0] -= p.x; H[1] -= p.y; H[2] -= p.z; if (CO[q][0] == 6) { vec3 T = x3(sub3(add3(pX(a), ra), v3(cPos[q][0], cPos[q][1], cPos[q][2])), p); H[3] -= T.x; H[4] -= T.y; H[5] -= T.z; } }
+      if (wb > 0 && !ball) { float *B = FD[b]; dw = iinv(b, x3(rb, p)); B[PB_VX] -= p.x * PIM[b]; B[PB_VY] -= p.y * PIM[b]; B[PB_VZ] -= p.z * PIM[b]; B[PB_WX] -= dw.x; B[PB_WY] -= dw.y; B[PB_WZ] -= dw.z; }
     }
   }
   // coming apart must not make two pieces faster than they were

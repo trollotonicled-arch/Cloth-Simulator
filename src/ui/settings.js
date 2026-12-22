@@ -351,7 +351,7 @@ export const TOOLS = [
   { id: 'push', key: 'J', name: 'Push', body: true, hint: 'Press on the body. Hold and drag to lean on it.', items: [sl('pushForce', 'Force', 20, 600, { log: true, unit: 'N', dp: 0 })] },
   { id: 'pinch', key: 'K', name: 'Pinch', body: true, hint: 'Pinch a fold of skin and pull. The nearest limb pulls away.', items: [sl('pinchSize', 'Fold', 0.012, 0.04, { log: true, unit: 'cm', scale: 200, dp: 1 })] },
   { id: 'inspect', key: 'L', name: 'Inspect', body: true, hint: 'Click a structure to see what it is. Drag to look around.', items: [sl('peel', 'Layers', 0, 4, { dp: 1, tip: '0 skin, 1 muscles, 2 vessels, 3 organs, 4 bones', when: (s) => s.section === 'none' }), CUT] },
-  { id: 'ball', key: 'T', name: 'Throw ball', hint: 'Click to throw a ball at that spot.', items: [sl('ballSize', 'Size', 0.015, 0.22, { log: true, unit: 'cm', scale: 200, dp: 0 }), sl('ballMass', 'Weight', 0.01, 30, { log: true, unit: 'kg', dp: 1 }), sl('ballSpeed', 'Speed', 1, 14, { unit: 'm/s', dp: 0 })] },
+  { id: 'ball', key: 'T', name: 'Throw ball', hint: 'Click to throw a ball at that spot.', items: [sl('ballSize', 'Size', 0.015, 0.22, { log: true, unit: 'cm', scale: 200, dp: 0 }), sl('ballMass', 'Weight', 0.01, 100, { log: true, unit: 'kg', dp: 1, tip: 'A ball gets no heavier than solid osmium, the densest metal, would be at its size.' }), sl('ballSpeed', 'Speed', 1, 14, { unit: 'm/s', dp: 0 })] },
 ];
 
 // What the person in the scene needs to know: how to live, and how to look.

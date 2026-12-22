@@ -176,6 +176,7 @@ static APART void pastaPairs(int last, int look) {      // pairs clearly apart i
   }
 }
 
+static vec3 BED[MAXCOL];      // where the strands that touch a ball push it, one unit each
 static APART void pastaSolids(float h) {
   int fl = PR[PR_FLOOR] > 0.5f; float ff = PR[PR_FLOORFRIC] * 0.45f;
   for (int i = nKin; i < nPN; i++) {
@@ -186,7 +187,7 @@ static APART void pastaSolids(float h) {
       NTC[i] = 1; float pen = f_min(r - d, 0.004f); vec3 nw = qrot(cRot[k], n), p = c[0] == 6 && d >= r ? v3(0, 0, 0) : add3(cp, qrot(cRot[k], add3(l, mul3(n, pen)))), rel = sub3(p, cp), sv = x3(v3(cAng[k][0], cAng[k][1], cAng[k][2]), rel); if (d >= r) { NP[i] = add3(cp, qrot(cRot[k], l)); continue; }
       vec3 t = v3(p.x - NQ[i].x - (sv.x + cVel[k][0]) * h, p.y - NQ[i].y - (sv.y + cVel[k][1]) * h, p.z - NQ[i].z - (sv.z + cVel[k][2]) * h); t = sub3(t, mul3(nw, d3(t, nw))); float tl = len3(t), mu = f_min(c[19], 1.2f) * (0.6f - 0.25f * NC[i][2]) * NSET[5], f = tl > 1e-10f ? f_min(1, mu * pen / tl) : 0;
       vec3 old = NP[i]; NP[i] = sub3(p, mul3(t, f));
-      if (c[20] > 0.5f) { float m = 1.0f / NW[i]; vec3 J = mul3(sub3(NP[i], old), -m); cImp[k][0] += J.x; cImp[k][1] += J.y; cImp[k][2] += J.z; vec3 T = x3(rel, J); cTrq[k][0] += T.x; cTrq[k][1] += T.y; cTrq[k][2] += T.z; }
+      if (c[20] > 0.5f) { BED[k] = sub3(BED[k], nw); float m = 1.0f / NW[i]; vec3 J = mul3(sub3(NP[i], old), -m); cImp[k][0] += J.x; cImp[k][1] += J.y; cImp[k][2] += J.z; vec3 T = x3(rel, J); cTrq[k][0] += T.x; cTrq[k][1] += T.y; cTrq[k][2] += T.z; }
     }
     if (fl && NP[i].y < r) { NTC[i] = 1; float pen = r - NP[i].y; vec3 t = v3(NP[i].x - NQ[i].x, 0, NP[i].z - NQ[i].z); float tl = len3(t), f = tl > 1e-10f ? f_min(1, ff * pen / tl) : 0; NP[i].y = r; NP[i].x -= t.x * f; NP[i].z -= t.z * f; }
   }
@@ -202,6 +203,18 @@ static APART void pastaRods(int it, int back, float ih2) {
   if (back) { for (int i = nPN - 2; i >= nKin; i--) if (NL[i] > 0) pastaLink(i); } else for (int i = nKin; i < nPN - 1; i++) if (NL[i] > 0) pastaLink(i);
 }
 
+// A heap of strands carries a load up to a point and then yields slowly, like a thick paste. Single strands are far too light
+// to show that by their own momentum, so a ball feels it from the number of strands under it.
+static void pastaBed(float H) {
+  for (int k = 0; k < nCol; k++) {
+    float *c = CO[k]; if (c[20] < 0.5f || c[25] < 0.5f) continue; vec3 u = mul3(BED[k], 1.0f / 3); float n = len3(u); BED[k] = v3(0, 0, 0); if (n < 0.5f) continue; u = mul3(u, 1.0f / n);
+    float v = -(c[22] * u.x + c[23] * u.y + c[24] * u.z); vec3 t = add3(v3(c[22], c[23], c[24]), mul3(u, v)); float tl = len3(t);
+    if (tl > 1e-6f) { t = mul3(t, f_min(1, n * 0.02f * H / (f_max(c[21], 1e-3f) * tl))); c[22] -= t.x; c[23] -= t.y; c[24] -= t.z; }      // it is sticky: a ball does not roll far on it
+    if (v <= 0) { for (int a = 0; a < 3; a++) cVel[k][a] = c[22 + a]; continue; } float e = f_min(v, n * (0.04f + 0.6f * v) * H / f_max(c[21], 1e-3f));
+    c[22] += u.x * e; c[23] += u.y * e; c[24] += u.z * e; cPos[k][0] += u.x * e * H; cPos[k][1] += u.y * e * H; cPos[k][2] += u.z * e * H; for (int a = 0; a < 3; a++) cVel[k][a] = c[22 + a];
+  }
+}
+
 // Three short steps with one pass each hold knots and wound strands far better than one step with three passes.
 static APART void pastaStep(float H, int s, int sub, int every) {
   if (s % every == 0) pastaRefresh(every * H);
@@ -215,6 +228,7 @@ static APART void pastaStep(float H, int s, int sub, int every) {
     // what lies on something and barely moves holds still, as static friction would have it
     for (int i = 0; i < nPN; i++) { vec3 d = sub3(NP[i], NQ[i]); if (i >= nKin && NTC[i] > 0) { NTC[i] -= 0.34f; float e = d3(d, d); if (e < slow * slow) { d = mul3(d, e / (slow * slow)); NP[i] = add3(NQ[i], d); } } NV[i] = mul3(d, ih); }
   }
+  pastaBed(H);
   // dry pasta gives way at about one and a half per cent of strain in its outer fibre
   if (NSET[1] > 0.5f) for (int i = nKin + 3; i + 3 < nPN; i++) {
     if (NC[i][0] > 0.3f || NRN[i + 3] < 6) continue;

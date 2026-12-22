@@ -49,7 +49,7 @@ It needs a browser with WebGL2 and WebAssembly SIMD: current Chrome, Edge, Firef
 | Q | Smash | Bring a mallet down at 0.5 to 9 m/s |
 | Y | Twirl fork | Hold the fork in the spaghetti to wind it up, let go to lift it |
 | B | Blow | Hold to blow air |
-| T | Throw ball | Set its size, weight and speed |
+| T | Throw ball | Set its size, weight (up to 100 kg) and speed |
 | J | Push | Press on the body. A light push makes the person step, a hard one topples them, and they get up again. |
 | K | Pinch | Take a fold of skin. The arm pulls away before the face shows it. |
 | L | Inspect | Click a part of the body to see its name and what it does |
@@ -74,7 +74,7 @@ Right-drag, Alt-drag or two fingers always turn the view. `Z` undoes cuts and se
 
 ## How it works
 
-**Solver** (`solver/cloth.c`, `src/sim/`). Small-step XPBD with separate stiffness along, across and diagonal to the threads, isometric bending with plastic creases, long-range attachments, particle self-collision with friction, two-way coupled balls and per-triangle aerodynamics in a turbulent wind. Constraints are graph-coloured and solved four at a time with SIMD, in a worker.
+**Solver** (`solver/cloth.c`, `src/sim/`). Small-step XPBD with separate stiffness along, across and diagonal to the threads, isometric bending with plastic creases, long-range attachments, particle self-collision with friction, two-way coupled balls that meet the faces of the mesh and not only its points, and per-triangle aerodynamics in a turbulent wind. Constraints are graph-coloured and solved four at a time with SIMD, in a worker.
 
 **Water** (`solver/water.c`). Up to 40 thousand particles kept at constant density, with surface tension, viscosity, adhesion and foam. Water and cloth share the same small steps and push on each other in both directions: water has weight on the cloth, drags it along, holds up floating things, soaks in, creeps through the threads and leaks out of any cut. Cloth that is under water on both sides moves with it.
 
@@ -88,13 +88,14 @@ Right-drag, Alt-drag or two fingers always turn the view. `Z` undoes cuts and se
 - *Breathing and gases:* oxygen and carbon dioxide are carried by the blood and drive the breath. Hold it and the urge builds until the body breathes by itself.
 - *Nerves:* the pressure reflex, sleep, pupils, fright, and a withdrawal reflex that is quicker than the face.
 - *Heat, energy and water:* sweat, shivering and blood flow in the skin hold the core steady; meals, exercise and drinks move sugar, insulin, lactate and the bladder.
-- *Movement:* a jointed body with limited strength keeps its balance, walks, runs, falls and gets up. Its real skin is what cloth, balls, water and the floor touch, and the soft parts wobble.
+- *Movement:* a jointed body with limited strength keeps its balance, walks, runs, falls and gets up. What hits it passes on all its momentum: a football leaves it standing, 5 kg makes it step, 30 kg sweeps it off its feet. A hard knock to the head leaves the person out cold for some seconds, without injury. Its real skin is what cloth, balls, water and the floor touch, and the soft parts wobble.
 - *Anatomy:* 122 structures move with the body. The heart beats and the lungs fill in time with the model.
 
 **Food** (`solver/food.c`, `src/food/`). Food, cloth, glasses and liquids share the same small steps and push on each other.
 
 - *Pieces* are shapes with a real density, stiffness and strength. They squash, bruise, bounce, float or sink. A blow that goes beyond a food's strength cracks it; a blade divides the shape itself, and the cut face shows what is inside at that spot.
-- *The blender* chops pieces into smaller ones until they are fine enough to join the liquid with their own colour, thickness and weight. Every drop carries what it is made of, so colours mix as pigments do, oil floats, honey sinks, ice melts and chills, and milk froths.
+- *Glassware* is solid and has weight. Glasses, bowls and plates slide, tip over, spill, roll and push each other, with friction and with what they hold counted in. Walls, rims and lids stop food and liquid from both sides, and fast small balls are followed in finer steps so that they cannot skip through. Balls float or sink by Archimedes, and a heap of spaghetti carries a light ball but lets a heavy one sink in.
+- *The blender* only runs with its lid shut. It chops pieces into smaller ones until they are fine enough to join the liquid with their own colour, thickness and weight. Every drop carries what it is made of, so colours mix as pigments do, oil floats, honey sinks, ice melts and chills, and milk froths.
 - *The cake* is a recipe first. Heat creeps in from the rim, gas and steam blow up the bubbles, egg and starch set, water leaves and the crust browns. Too little time leaves it raw, too much baking powder makes it sink.
 - *Spaghetti* is made of elastic rods that touch, rub and tangle. Dry it is as stiff as glass and snaps; in boiling water it swells, softens and sinks.
 
@@ -119,8 +120,11 @@ npm run build:solver   # recompiles the C solver (needs clang with wasm32 and wa
 
 ## Limits
 
+- This is a real-time model, not an exact copy of reality. Things keep their weight and momentum and do not pass through each other, but strengths, friction and bounce are typical values. Hard hits can still overlap by 2 to 3 mm for a single frame; otherwise it stays near or below 1 mm.
+- Cloth holds back a ball of any weight unless "Tear when overstretched" is on; then a heavy one rips through. A thrown ball gets no heavier than solid osmium would be at its size.
+- Glass does not break, and pots, pans and glasses do not bend.
 - The body is a simplified teaching model of a healthy adult. It is not medical advice, and its numbers are typical, not measured.
-- The body cannot be cut or injured. The cutting tools work on cloth and films.
+- The body cannot be cut or injured; a heavy blow only knocks the person down or out for a while. The cutting tools work on cloth and films.
 - Food tools are not offered in scenes with a person.
 - Cooking is sped up: 45 minutes in the oven pass in under a minute, nine minutes in the pot in a few seconds. Both speeds are shown or can be set.
 - Food numbers are typical values from tables, not measurements. The cake model says whether a recipe works, not how it tastes.

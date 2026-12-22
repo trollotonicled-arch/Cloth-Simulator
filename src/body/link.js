@@ -59,8 +59,10 @@ export class BodyLink {
 
   // Balls that struck a limb pass their momentum on, and the person feels it.
   after(dt) {
-    const { sim, human: h } = this, T = sim.HIT; let hard = 0;
-    h.doll.caps.forEach((c, k) => { const o = this.slots[k] * 8, w = T[o + 6]; if (o < 0 || !(w > 1e-6)) return; const j = [T[o], T[o + 1], T[o + 2]], p = [T[o + 3] / w, T[o + 4] / w, T[o + 5] / w], l = vlen(j); h.doll.impulse(c.s, p, vmul(j, Math.min(1, 30 / l))); if (l > hard) { hard = l; this.hitAt = p; this.hitOn = c.s; } });
+    const { sim, human: h } = this, T = sim.HIT; let hard = 0, all = [0, 0, 0];
+    h.doll.caps.forEach((c, k) => { const o = this.slots[k] * 8, w = T[o + 6]; if (o < 0 || !(w > 1e-6)) return; const j = [T[o], T[o + 1], T[o + 2]], p = [T[o + 3] / w, T[o + 4] / w, T[o + 5] / w], l = vlen(j); h.doll.impulse(c.s, p, j); all = vadd(all, j); if (l > hard) { hard = l; this.hitAt = p; this.hitOn = c.s; } });
+    // what merely rests on the body presses evenly; only what goes beyond that is a blow
+    const was = this.weight || 0, now = vlen(all), new_ = now > 0 ? Math.max(0, 1 - (1.6 * was) / now) : 0; this.weight = was + (now - was) * Math.min(1, dt * 5); hard *= new_; if (now * new_ > 2) h.struck(this.hitOn, this.hitAt, vmul(all, new_));
     if (hard > 0.6 && h.time - (this.lastHit ?? -1) > 0.25) { this.lastHit = h.time; h.touched(this.hitAt, clamp(hard / 8, 0.2, 1)); h.phys.feel(clamp(hard / 10, 0.1, 1)); if (hard > 3) h.react(this.hitOn, this.hitAt, clamp(hard / 12, 0.2, 0.8)); if (hard > 5) h.phys.startle(clamp(hard / 24, 0.15, 0.7)); }
     if (sim.nv) h.cover = clamp((sim.x.getSkinTouch() * sim.spacing ** 2) / (0.42 * h.phys.area), 0, 1); else h.cover = 0;
   }
@@ -70,12 +72,12 @@ export class BodyLink {
     const h = this.human, n = h.skin.total * 8; let buf = this.pool.pop(); if (!buf || buf.byteLength < n * 4) buf = new ArrayBuffer(n * 4);
     const f = new Float32Array(buf), P = h.skin.P, lo = [9, 9, 9], hi = [-9, -9, -9]; h.skin.write(f, h.M); for (let i = 0; i < P.length; i += 12) for (let a = 0; a < 3; a++) { const v = P[i + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
     const M = h.M.slice(), wave = Float32Array.from(h.phys.trace); h.phys.trace.length = 0; transfer.push(buf, M.buffer, wave.buffer);
-    return { sex: this.d.sex, buf, M, box: [...lo.map((v) => v - 0.03), ...hi.map((v) => v + 0.03)], look: h.look(), heart: h.heartState(), lid: h.face[h.mi.blinkL], report: h.phys.report(), wave, channels: WAVES, events: h.events.splice(0), state: h.state === 'down' ? (h.limp ? 'limp' : 'down') : h.motion.activity, want: h.want, holding: h.phys.holding, limp: !!h.limp };
+    return { sex: this.d.sex, buf, M, box: [...lo.map((v) => v - 0.03), ...hi.map((v) => v + 0.03)], look: h.look(), heart: h.heartState(), lid: h.face[h.mi.blinkL], report: h.phys.report(), wave, channels: WAVES, events: h.events.splice(0), state: h.state === 'down' ? (h.limp ? 'limp' : 'down') : h.motion.activity, want: h.want, holding: h.phys.holding, limp: !!h.limp, out: h.phys.outT > 0 };
   }
 
   act(m) {
     const h = this.human, p = h.phys;
-    ({ eat: () => p.eat(m.amount || 60), drink: () => p.drink(m.amount || 0.4), breath: () => { if (!p.asleep) p.hold(!p.holding); }, startle: () => p.startle(1), limp: () => h.drop(), hold: () => h.hold(m.p), drag: () => h.drag(m.p), release: () => h.release(), pinch: () => h.pinch(m.p, m.across, m.size), push: () => h.push(m.p, m.dir, m.r, m.force) })[m.do]?.();
+    ({ eat: () => p.eat(m.amount || 60), drink: () => p.drink(m.amount || 0.4), breath: () => { if (!p.asleep) p.hold(!p.holding); }, startle: () => p.startle(1), limp: () => { if (!(p.outT > 0)) h.drop(); }, hold: () => h.hold(m.p), drag: () => h.drag(m.p), release: () => h.release(), pinch: () => h.pinch(m.p, m.across, m.size), push: () => h.push(m.p, m.dir, m.r, m.force) })[m.do]?.();
   }
 }
 

@@ -209,7 +209,9 @@ export class Tools {
     const to = q ? q.p : add(eye, scale(d, c.now.dist)), t = Math.hypot(...sub(to, start)) / S.ballSpeed, v = scale(normalize(sub(to, start)), S.ballSpeed);
     v[1] += Math.min(0.5 * S.gravity * t, S.ballSpeed * 0.7);
     if (start[1] < S.ballSize) start[1] = S.ballSize + 0.01;
-    this.app.send({ type: 'ball', pos: start, vel: v, r: S.ballSize, mass: S.ballMass, mat: ['lacquer', 'steel', 'brass', 'porcelain'][(this.balls = (this.balls || 0) + 1) % 4] });
+    const most = 22590 * (4 / 3) * Math.PI * S.ballSize ** 3, mass = Math.min(S.ballMass, most);      // solid osmium, the densest metal there is
+    if (mass < S.ballMass) this.app.hint(`No ball of this size can weigh ${S.ballMass.toFixed(1)} kg. This one weighs ${most.toFixed(1)} kg, as if it were solid osmium.`);
+    this.app.send({ type: 'ball', pos: start, vel: v, r: S.ballSize, mass, mat: ['lacquer', 'steel', 'brass', 'porcelain'][(this.balls = (this.balls || 0) + 1) % 4] });
   }
 
   // -------------------------------------------------------------- kitchen

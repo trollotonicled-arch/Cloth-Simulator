@@ -7,7 +7,7 @@ import { Skin } from './skin.js';
 import { qmul, qinv, qaxis, qrot, qlog, vadd, vsub, vmul, vdot, vlen, vunit, vcross, clamp, smooth } from './quat.js';
 
 export const BODY_DEFAULTS = { activity: 'stand', pace: 9, tone: 1, soft: 1, airTemp: 25, humidity: 45, altitude: 0, bodyClock: 10, follow: true, frozen: false };
-const D = Math.PI / 180;
+const D = Math.PI / 180, HEAD = 5, KNOCK = 4.4;      // kg of head and neck; jump of its speed in m/s that puts the lights out
 
 export class Human {
   // d: BodyData.forSolver(); o: { mass, at: [x, z], yaw, surface, activity, frozen }
@@ -39,11 +39,21 @@ export class Human {
     this.skin.fresh = true; this.refresh(0);
   }
   setActivity(a) {
-    const m = this.motion; this.want = a; if (a === 'sleep' || a === 'lie') { m.after = a === 'sleep' ? 'lie' : a; } else m.after = a; this.phys.asleep = a === 'sleep' ? 1 : 0;
+    const m = this.motion; this.want = a; if (a === 'sleep' || a === 'lie') { m.after = a === 'sleep' ? 'lie' : a; } else m.after = a; this.phys.asleep = a === 'sleep' || this.phys.outT > 0 ? 1 : 0;
     const go = a === 'sleep' ? 'lie' : a; if (this.state === 'up' && m.activity !== 'rise') { if ((m.activity === 'lie') !== (go === 'lie') && this.time > 0.1) { if (go === 'lie') { this.state = 'down'; this.sit = 1; this.down = 0; } else this.rise(); } else m.activity = go; } if (m.activity !== 'walk') m.belt = 0;
   }
   fall() { if (this.state === 'down') return; this.state = 'down'; this.down = 0; this.still = 0; this.sit = 0; if (this.time > 0.2 && !this.limp) this.phys.startle(0.6); }
   drop() { this.limp = !this.limp; if (this.limp) this.fall(); }      // lets every muscle go, or takes hold again
+  // A blow with momentum j (N s). The body can catch itself up to a point with a step; more takes it off its feet, and a
+  // still harder one, or a sharp jolt to the head, knocks it out for some seconds.
+  struck(s, p, j) {
+    if (this.frozen) return; const b = (this.blow ||= { j: [0, 0, 0], head: [0, 0, 0], since: 9, at: this.time }), m = this.phys.body.mass, base = SEG[s].split('.')[0]; if (b.since > 0.6) { b.j = [0, 0, 0]; b.at = this.time; } b.since = 0; b.j = vadd(b.j, j); if (base === 'head') b.head = vadd(b.head, j);
+    const dv = Math.hypot(b.j[0], b.j[2]) / m, legs = /thigh|shin|foot/.test(base), head = vlen(b.head) / HEAD; if (dv > (legs ? 0.45 : 0.72) * clamp(this.p.tone, 0.3, 1.3) || b.j[1] < -1.1 * m || (head > KNOCK && this.state === 'up')) this.topple();
+    this.knock(Math.max(head / KNOCK, legs ? 0 : vlen(b.j) / m / 1.7));
+  }
+  topple() { if (this.state === 'down' && !this.sit) return; if (this.motion.activity === 'lie' && this.state === 'up') return; this.state = 'up'; this.fall(); this.assist = 0; }
+  // `hard`: how far above the limit the jolt was, 1 = just enough.
+  knock(hard) { if (hard < 1 || this.phys.asleep && !(this.phys.outT > 0)) return; this.phys.knock(clamp(3 + 5 * hard ** 1.5, 5, 25)); this.gazeAt = null; this.reflex = null; if (this.state === 'up') this.fall(); this.assist = 0; }
   rise() { const q0 = this.doll.rig.joints.map((j) => qmul(qinv(this.doll.getQ(j.p)), this.doll.getQ(j.c))), hip = this.doll.point(0, vsub(this.d.head[0], this.rig.seg[0].com)); this.motion.beginRise(q0, hip, this.doll.getQ(0)); this.state = 'up'; }
 
   // ---------------------------------------------------------------- touch
@@ -54,7 +64,7 @@ export class Human {
   pinch(p, across, size) { const f = this.skin.pinch(p, across, size); this.fold = { p: f, at: p.slice(), local: this.doll.local(f.seg, p), to: p.slice(), size }; this.touched(p, 0.9); this.phys.feel(0.9); this.react(f.seg, p, 0.8); }
   // A palm or finger pressing along dir with a force in newtons.
   push(p, dir, r, force) { const [i] = this.nearestSkin(p), s = this.rig.owner[i]; if (!this.press) { this.touched(p, 0.3); this.phys.feel(0.2 * Math.min(1, force / 200)); this.press = { t: 0 }; } Object.assign(this.press, { s, r: this.doll.local(s, p), dir, size: r, force, flesh: this.d.flesh[i] }); }
-  touched(p, amount) { this.gazeAt = { p: p.slice(), t: 1.6, amount }; const i = this.nearestSkin(p)[0], s = this.rig.owner[i]; this.glow.push({ s, t: 0, amount }); if (this.glow.length > 6) this.glow.shift(); if (this.phys.asleep && amount > 0.5) { this.phys.wake(); this.wokeAt = this.time; } }
+  touched(p, amount) { this.gazeAt = { p: p.slice(), t: 1.6, amount }; const i = this.nearestSkin(p)[0], s = this.rig.owner[i]; this.glow.push({ s, t: 0, amount }); if (this.glow.length > 6) this.glow.shift(); if (this.phys.asleep && amount > 0.5 && !(this.phys.outT > 0)) { this.phys.wake(); this.wokeAt = this.time; } }
   // The spinal cord answers a pinch before the brain knows about it.
   react(s, p, amount) { if (this.phys.asleep || this.state === 'down') return; this.reflex = { s, t: 0, amount, from: p }; }
 
@@ -70,13 +80,20 @@ export class Human {
       if (m.activity !== 'rise' && m.activity !== 'lie') { const want = qrot(m.root.q, [0, 1, 0]), tilt = vdot(up, want); if (tilt < 0.62 || off > 0.42 || high > 0.45) this.fall(); }
       if (m.activity === 'rise' && off > 0.6) this.fall(); if (this.limp) this.fall();
     }
-    this.effort(dt); const lie = m.activity === 'lie' && this.state === 'up';
-    const tone = this.p.tone * (this.state === 'down' ? (this.limp ? 0.03 : this.sit ? 0.35 : this.down < 0.9 ? 0.42 : 0.14) : lie ? (asleep ? 0.12 : 0.3) : 1); this.tone += (tone - this.tone) * Math.min(1, dt * (tone < this.tone ? 14 : 5)); doll.tone = Math.max(this.tone, 0.03);
+    const out = phys.outT > 0, loose = this.limp || out; if (out) this.dazed = 2.2; else if (this.dazed > 0) this.dazed -= dt; this.effort(dt); const lie = m.activity === 'lie' && this.state === 'up';
+    const tone = this.p.tone * (this.state === 'down' ? (loose ? 0.03 : this.sit ? 0.35 : this.down < 0.9 ? 0.42 : 0.14) : lie ? (asleep ? 0.12 : 0.3) : 1); this.tone += (tone - this.tone) * Math.min(1, dt * (tone < this.tone ? 14 : 5)); doll.tone = Math.max(this.tone, 0.03);
     const assist = this.state === 'down' || this.p.tone < 0.35 ? 0 : lie ? 0 : m.activity === 'rise' ? 1.3 * smooth(-0.9, -0.1, m.riseT) : 1; this.assist += (assist - this.assist) * Math.min(1, dt * (assist < this.assist ? 30 : 6)); doll.root.on = this.assist < 0.03 ? 0 : this.assist; doll.root.x = m.root.x; doll.root.q = m.root.q; const gait = m.activity === 'walk' || m.activity === 'jacks'; doll.root.kh = gait ? 24000 : 5200; doll.root.fh = gait ? 900 : 450; doll.root.kv = gait ? 45000 : 15000; doll.root.fv = gait ? 2200 : 950;
     if (this.p.tone < 0.35 && this.state === 'up' && !lie) this.fall();
     doll.target = m.targets.map((t) => t.slice()); this.reflexes(dt); this.tremble(dt); this.hands(dt);
     for (const c of this.solids) if (c.belt) c.belt = m.activity === 'walk' && this.state === 'up' ? vmul(qrot(qaxis([0, 1, 0], m.yaw), [0, 0, -1]), m.pace / 3.6) : [0, 0, 1e-6];
-    if (dt > 0) doll.step(dt); this.breaks(); phys.step(dt); this.refresh(dt);
+    if (dt > 0) { doll.loose = this.state === 'down'; doll.step(dt); this.bump(dt); } this.breaks(); phys.step(dt); this.refresh(dt);
+  }
+
+  // After a blow the head may meet the floor or a wall on the way down; its own speed decides what that does.
+  bump(dt) {
+    const o = SI.head * 3, v = Array.from(this.doll.v.subarray(o, o + 3)), b = this.blow, was = this.headV; this.headV = v; if (!b) return; b.since += dt; if (b.since > 0.12) b.head = [0, 0, 0]; if (b.since > 2.5) { this.blow = null; return; }
+    if (this.time - b.at < 0.5) { const u = this.doll.balance().v; this.knock(Math.hypot(u[0], u[2]) / 2.3); }      // swept away by something far heavier than the body
+    if (was && this.state === 'down' && this.doll.load[SI.head] > 0) this.knock(vlen(vsub(v, was)) / KNOCK);
   }
 
   breaks() { let bad = false; for (const v of this.doll.x) if (!(Math.abs(v) < 60)) bad = true; if (bad) { this.motion.activity = this.motion.after || 'stand'; this.motion.follow = null; this.motion.update(1 / 60, null); this.doll.target = this.motion.targets.map((t) => t.slice()); this.doll.place(this.motion.root.x, this.motion.root.q); this.skin.fresh = true; this.state = 'up'; } }
@@ -85,9 +102,9 @@ export class Human {
   lying(dt, up, bal) {
     const m = this.motion, k = rigIndex(this.rig); this.down += dt; const speed = vlen(bal.v); this.still = speed < 0.12 && this.doll.touching > 2 ? this.still + dt : 0;
     const e = (n, q) => { m.targets[k[n]] = q; }; m.t += dt; for (const n in k) e(n, m.targets[k[n]]);
-    if (!this.limp && this.down < 0.9) { const b = this.sit ? 0.5 : 1; for (const s of ['.L', '.R']) { const x = s === '.L' ? 1 : -1, a = this.rig.seg[SI['uarm' + s]].axis; e('uarm' + s, qmul(qmul(qaxis([0, 0, 1], x * 24 * D), qmul(qaxis([1, 0, 0], -62 * b * D), qaxis([0, 0, 1], -x * m.hang * D))), qaxis(a, 0))); e('farm' + s, qaxis(this.rig.jointOf['farm' + s].hinge, 38 * D)); e('thigh' + s, qaxis([1, 0, 0], -38 * D)); e('shin' + s, qaxis([1, 0, 0], 52 * D)); } e('head', qaxis([1, 0, 0], 16 * D)); }
+    if (!this.limp && !(this.phys.outT > 0) && this.down < 0.9) { const b = this.sit ? 0.5 : 1; for (const s of ['.L', '.R']) { const x = s === '.L' ? 1 : -1, a = this.rig.seg[SI['uarm' + s]].axis; e('uarm' + s, qmul(qmul(qaxis([0, 0, 1], x * 24 * D), qmul(qaxis([1, 0, 0], -62 * b * D), qaxis([0, 0, 1], -x * m.hang * D))), qaxis(a, 0))); e('farm' + s, qaxis(this.rig.jointOf['farm' + s].hinge, 38 * D)); e('thigh' + s, qaxis([1, 0, 0], -38 * D)); e('shin' + s, qaxis([1, 0, 0], 52 * D)); } e('head', qaxis([1, 0, 0], 16 * D)); }
     if (this.want === 'lie' || this.want === 'sleep') { if (this.still > 0.8 && !this.limp) { const f = qrot(this.doll.getQ(0), [0, 0, 1]); if (f[1] > 0.3) { const h = vmul(up, 1); m.yaw = Math.atan2(h[0], h[2]) + Math.PI; const x = this.doll.point(0, vsub(this.d.head[0], this.rig.seg[0].com)); m.origin = [x[0], x[2]]; m.activity = 'lie'; this.state = 'up'; } } return; }
-    if (!this.limp && this.still > 0.9 && this.down > 1.6 && !this.phys.asleep && this.p.tone >= 0.35 && !this.grab) this.rise();
+    if (!this.limp && this.still > 0.9 && this.down > 1.6 && !this.phys.asleep && !(this.dazed > 0) && this.p.tone >= 0.35 && !this.grab) this.rise();
   }
 
   // What the present activity costs, in multiples of rest.
@@ -110,7 +127,7 @@ export class Human {
     const wide = smooth(1.6, 0.2, p.startleT); this.blinkT += dt; if (this.time > this.blinkAt && awake) { this.blinkT = 0; this.blinkAt = this.time + 1.2 + Math.random() * 4.5 * (1.2 - p.arousal * 0.5); } const bt = this.blinkT, blink = bt < 0.07 ? bt / 0.07 : bt < 0.10 ? 1 : bt < 0.24 ? 1 - (bt - 0.10) / 0.14 : 0, shut = awake ? Math.max(blink, p.startleT < 0.12 ? 1 : 0) : 1, lower = clamp(0.13 - this.eye[1] * 0.9 - 0.3 * wide, 0, 0.4); this.wince = Math.max(0, this.wince - dt * 1.4); const hard = smooth(0.35, 0.9, p.command), heavy = smooth(18, 60, p.vt * p.rate);
     for (const n of ['blinkL', 'blinkR']) face[mi[n]] = awake ? Math.max(shut, lower) : Math.min(1, face[mi[n]] + dt * 1.2);
     set('open', 0.42 * heavy * (0.7 + 0.3 * clamp(p.lungV / Math.max(p.vt, 0.1), 0, 1)) + 0.25 * wide * (this.wince < 0.1 ? 1 : 0) + (p.asleep ? 0.05 : 0), 7); set('browUp', 0.10 * Math.sin(this.time * 0.31) ** 8 + 0.75 * wide, 9); set('browDown', 0.5 * this.wince + 0.35 * hard, 7); set('squint', 0.55 * this.wince + 0.3 * hard + 0.35 * smooth(0.85, 1.4, p.env.light), 7); set('wide', 0.8 * wide, 14); set('grimace', 0.32 * this.wince + 0.18 * hard, 7); set('smile', awake ? clamp(0.17 - hard - this.wince, 0, 1) : 0.04, 2); set('flare', 0.65 * heavy, 6);
-    this.rig.face.jaw = 0.20 * face[mi.open]; this.rig.toes = m.toes.slice(); this.rig.grip = this.state === 'down' && !this.sit && this.down < 1 ? [0.12, 0.12] : m.grip.slice();
+    this.rig.face.jaw = 0.20 * face[mi.open]; this.rig.toes = m.toes.slice(); this.rig.grip = this.state === 'down' && !this.sit && (this.down < 1 || p.outT > 0) ? [0.12, 0.12] : m.grip.slice();
     for (const g of this.glow) g.t += dt; this.glow = this.glow.filter((g) => g.t < 1.3);
   }
 

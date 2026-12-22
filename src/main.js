@@ -121,7 +121,7 @@ function loadBody() {
 let bodyWas = {};
 function bodyEvents(b) {
   if (b.holding !== bodyWas.holding || b.limp !== bodyWas.limp) panel.live(b); bodyWas = { holding: b.holding, limp: b.limp };
-  for (const e of b.events) { if (e === 'breath') hint('The urge to breathe won.', 3200); if (e === 'tired') hint('The muscles are tired. The body rests until it has recovered.', 4200); }
+  for (const e of b.events) { if (e === 'breath') hint('The urge to breathe won.', 3200); if (e === 'out') hint('That was too heavy to stand up to. Out cold for a few seconds.', 4200); if (e === 'back') hint('Coming round again.', 3200); if (e === 'tired') hint('The muscles are tired. The body rests until it has recovered.', 4200); }
 }
 function showPart(i) {
   part = i; renderer.body.picked = i ?? -1; const p = i == null || i < 0 ? null : renderer.body.parts[i], box = $('part'); box.hidden = !p && i !== -2 && i !== -3; renderer.samples = 0; wake(); if (box.hidden) return;
@@ -387,7 +387,7 @@ function start() {
   if (software()) scaler.tier = 2; else if (phone) scaler.tier = 1;
   if (phone || innerWidth <= 1120) { $('monitor').classList.add('folded'); $('kitchen').classList.add('folded'); }
   if (innerWidth <= 820 || (phone && innerHeight <= 520)) app.classList.add('nopanel');
-  tools = new Tools(stage, $('overlay'), { camera, send, mesh: () => mesh, wake, locked: () => photo, inspect,
+  tools = new Tools(stage, $('overlay'), { camera, send, mesh: () => mesh, wake, locked: () => photo, inspect, hint,
     body: () => (person && renderer.body.on && renderer.body.g && S.section === 'none' ? { P: (person.view ||= new Float32Array(person.buf)), tri: renderer.body.g.tri } : null),
     food: () => (hasPerson() ? null : { food: renderer.food, small: !!sceneById(S.scene).food, solids: table.solids, tr: table.tr, read: (i) => info?.read.find((q) => q.i === i)?.ml || 0 }), say: (t) => hint(t, 3000), held(q) { if (q.kind === 'vessel') hint(phone ? 'Slide a second finger sideways to tip it.' : 'Scroll to tip it.', 3200); } });
   monitor = new Monitor($('monitor')); monitor.wake = wake; $('partclose').onclick = () => showPart(null);

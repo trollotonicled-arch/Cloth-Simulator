@@ -1,12 +1,13 @@
 // The kitchen side of the simulation: which pieces of food exist, what a blade, a mallet or an oven does to them, and
 // vessels that are carried and tipped. Runs beside the solver; the page only sees frames and sends commands.
 import { foodById } from './kinds.js';
-import { bakeField, plainField, meshField, measure, inverse, cutBody, spread, sampleField } from './mesh.js';
+import { bakeField, plainField, meshField, measure, inverse, cutBody, spread, outposts, sampleField } from './mesh.js';
 import { liquidById, paintOf, pureePaint, colourOf } from './liquids.js';
 import { shapeOf } from './vessels.js';
+import { Ware } from './ware.js';
 import { Oven } from './cake.js';
 import { Pasta } from './pasta.js';
-import { axis, qmul, qrot, qinv, vadd, vsub, vmul, vlen, clamp } from '../body/quat.js';
+import { axis, qmul, qrot, qinv, qslerp, vadd, vsub, vmul, vlen, clamp } from '../body/quat.js';
 
 // Mirrors PB_* in food.c
 const ON = 0, KIND = 1, X = 2, Q = 5, V = 9, W = 12, MASS = 15, C = 16, MU = 19, E = 20, STRENGTH = 21, YIELD = 22, BOUNCE = 23, NPLANE = 24, NPOINT = 25, RAD = 26, VOL = 27, REST = 28, WET = 29, COOL = 31;
@@ -29,9 +30,9 @@ export class Kitchen {
     const x = (this.x = sim.x), m = x.memory.buffer, f = (p, n) => new Float32Array(m, p, n); this.sim = sim; this.max = x.getMaxPC();
     this.B = f(x.ptrPB(), this.max * STRIDE); this.I = f(x.ptrPII(), this.max * 9); this.F = f(x.ptrPFM(), this.max * 9); this.PP = f(x.ptrPPS(), this.max * 6); this.EL = f(x.ptrPEL(), this.max * 6);
     this.PL = f(x.ptrPPL(), this.max * MAXPLANE * 4); this.PT = f(x.ptrPPT(), this.max * MAXPOINT * 4); this.VS = f(x.ptrPVS(), this.max * NSAMPLE * 4); this.LQ = f(x.ptrPLQ(), this.max * 12); this.ST = f(x.ptrPST(), this.max * 4);
-    this.KD = f(x.ptrKSD(), KINDS * KINDCELLS); this.KM = f(x.ptrKSM(), KINDS * 8); this.VR = f(x.ptrVGR(), MAXVES * VESCELLS); this.VM = f(x.ptrVGM(), MAXVES * 8); this.VI = f(x.ptrVGI(), MAXVES * 64);
+    this.KD = f(x.ptrKSD(), KINDS * KINDCELLS); this.KM = f(x.ptrKSM(), KINDS * 8); this.VR = f(x.ptrVGR(), MAXVES * VESCELLS); this.VW = f(x.ptrVHR(), MAXVES * VESCELLS); this.VM = f(x.ptrVGM(), MAXVES * 8); this.VI = f(x.ptrVGI(), MAXVES * 64);
     this.EV = f(x.ptrFEV(), 96 * 12); this.BL = f(x.ptrBLD(), 12); this.ML = f(x.ptrML(), 8); this.IN = new Uint8Array(m, x.ptrPIN(), this.max); this.HT = f(x.ptrHEAT(), 8); this.PA = f(x.ptrPAINT(), 64); this.SUM = f(x.ptrVSUM(), 12);
-    this.fields = new Map(); this.pasta = new Pasta(this); this.reset();
+    this.fields = new Map(); this.pasta = new Pasta(this); this.ware = new Ware(this); this.reset();
   }
 
   reset() {
@@ -43,7 +44,7 @@ export class Kitchen {
   // ----------------------------------------------------------- what exists --
   profile(id) {
     let k = this.profiles.indexOf(id); if (k >= 0) return k; k = this.profiles.length; if (k >= MAXVES) throw new Error('Too many kinds of vessels'); this.profiles.push(id);
-    const s = shapeOf(id, VESCELLS); this.VR.set(s.data, k * VESCELLS); this.VM.set([s.nr, s.ny, s.h, s.y0, s.bottom, s.rim, 0, 0], k * 8); this.VI.set(s.inner, k * 64); return k;
+    const s = shapeOf(id, VESCELLS); this.VR.set(s.data, k * VESCELLS); this.VW.set(s.well, k * VESCELLS); this.VM.set([s.nr, s.ny, s.h, s.y0, s.bottom, s.rim, 0, 0], k * 8); this.VI.set(s.inner, k * 64); return k;
   }
   kind(id) {
     let k = this.kinds.findIndex((q) => q && q.id === id); if (k >= 0) return k;
@@ -66,7 +67,7 @@ export class Kitchen {
   runServing(dt) { const j = this.serving[0]; if (!j || (j.wait -= dt) > 0) return; if (!this.roomFor(j)) { if (j.wait > -2) return; this.serving = this.serving.filter((q) => q.vessel !== j.vessel); this.brim = (this.brim || 0) + 1; return; } this.serving.shift(); if (this.pieces.reduce((s, p) => s + (p ? 1 : 0), 0) > this.max - 60) { this.serving.length = 0; this.full = (this.full || 0) + 1; return; } this.portion(j); }
   portion({ food: id, at, vel = [0, 0, 0], prep, vessel, k, n }) {
     const f = foodById(id), v = this.vessels[vessel], size = [0, 1, 2].map((a) => f.box[1][a] - f.box[0][a]), long = f.axis === 'x' && size[0] > 0.08, room = v ? shapeOf(v.vessel).inner[63] * 2 : 9; if (v) at = [v.pos[0], v.pos[1] + shapeOf(v.vessel).rim, v.pos[2]];
-    const wide = long ? max(size[1], size[2]) : max(...size), tall = v && long && size[0] > room * 0.9; if (v && (wide > room * 0.88 || size[0] > 0.24)) prep = 'chunks';
+    const wide = long ? max(size[1], size[2]) : max(...size), tall = v && long && size[0] > room * 0.9; if (v && (wide > room * 0.88 || size[0] > 0.24)) prep = 'chunks'; else if (tall && prep === 'whole' && v === this.vessels[this.blender?.vessel] && size[0] > (shapeOf(v.vessel).rim - shapeOf(v.vessel).bottom) * 0.8) prep = 'halves';
     if (!v) at = [at[0], max(at[1], this.floorAt(at) + 0.01), at[2]];
     const around = n > 1 && !v ? [cos(k * 2.4) * wide * 0.55 * Math.sqrt(k), 0, sin(k * 2.4) * wide * 0.55 * Math.sqrt(k)] : [0, 0, 0], quat = tall ? axis(0, 0, 1, PI / 2 - 0.12) : v ? axis(0, 1, 0, random() * 6) : axis(0, 1, 0, random() * 0.8 - 0.4), up = v ? (tall ? size[0] / 2 : wide / 2) + 0.004 : wide * 0.5 + 0.02;
     const spot = vadd(vadd(at, around), [0, up, 0]); if (!v) for (let i = 0; i < 40 && this.pieces.some((q) => { if (!q) return false; const a = this.at(q.slot), d = max(...size) / 2 + q.R; return (a[0] - spot[0]) ** 2 + (a[1] - spot[1]) ** 2 + (a[2] - spot[2]) ** 2 < d * d * 0.8; }); i++) spot[1] += 0.01;      // on top of what already lies there
@@ -90,8 +91,8 @@ export class Kitchen {
     const inv = inverse(q.I).map((v) => v / rho); this.I.set(inv, i * 9); this.PP.fill(0, i * 6, i * 6 + 6); this.EL.fill(0, i * 6, i * 6 + 6); if (strain) this.PP.set(strain, i * 6); if (elastic) this.EL.set(elastic, i * 6); this.LQ.fill(0, i * 12, i * 12 + 12); this.ST.set(p.stain || [0, 0, 0, 0], i * 4);
     // planes: the ones that matter most for its shape come first
     const pl = p.body.planes.slice(-MAXPLANE); pl.forEach((v, k) => this.PL.set(v.slice(0, 4), (i * MAXPLANE + k) * 4)); B[b + NPLANE] = pl.length;
-    const pts = spread(m.pos, q.vol < 1.5e-6 ? 14 : q.vol < 1e-5 ? 24 : MAXPOINT - (m.deco ? 6 : 0), q.c); if (m.deco) pts.push(...spread(m.deco.pos, 6, q.c)); pts.slice(0, MAXPOINT).forEach((v, k) => this.PT.set([...vsub(v, q.c), 0], (i * MAXPOINT + k) * 4)); B[b + NPOINT] = min(MAXPOINT, pts.length);
-    this.samples(i, p, q); B[b + ON] = 1; this.pieces[i] = p; this.n = max(this.n, i + 1); this.x.foodCount(this.n); this.x.pieceShaped(i); this.fresh.push(i); return p;
+    const { pts, slack } = outposts(m.pos, q.vol < 1.5e-6 ? 14 : q.vol < 1e-5 ? 24 : MAXPOINT - (m.deco ? 6 : 0), q.c); if (m.deco) pts.push(...spread(m.deco.pos, 6, q.c)); pts.slice(0, MAXPOINT).forEach((v, k) => this.PT.set([...vsub(v, q.c), 0], (i * MAXPOINT + k) * 4)); this.PT[i * MAXPOINT * 4 + 3] = food.snug ? -0.006 : min(slack, 0.0025); B[b + NPOINT] = min(MAXPOINT, pts.length);
+    this.samples(i, p, q); this.IN[i] = p.home || 0; B[b + ON] = 1; this.pieces[i] = p; this.n = max(this.n, i + 1); this.x.foodCount(this.n); this.x.pieceShaped(i); if (p.stuck) this.x.pieceGlue(i, p.home - 1, ...p.stuck); this.fresh.push(i); return p;
   }
   reach(m, c) { let r = 0; for (const s of [m, m.deco]) if (s) for (let i = 0; i < s.pos.length; i += 3) r = max(r, (s.pos[i] - c[0]) ** 2 + (s.pos[i + 1] - c[1]) ** 2 + (s.pos[i + 2] - c[2]) ** 2); return Math.sqrt(r); }
 
@@ -106,7 +107,7 @@ export class Kitchen {
     const m = [0, 1, 2].map((a) => pick.reduce((s, v) => s + v[a], 0) / NSAMPLE), size = cbrt(q.vol / NSAMPLE); pick.forEach((v, k) => this.VS.set([...vsub(v, m), size], (i * NSAMPLE + k) * 4));
   }
   state(i) { const { B } = this, b = i * STRIDE, g = (o, n) => Array.from(B.subarray(b + o, b + o + n)); return { pos: g(X, 3), quat: g(Q, 4), vel: g(V, 3), spin: g(W, 3), strain: Array.from(this.PP.subarray(i * 6, i * 6 + 6)), elastic: Array.from(this.EL.subarray(i * 6, i * 6 + 6)) }; }
-  remove(i) { if (!this.pieces[i]) return; this.IN[i] = 0; if (this.held?.piece === i) this.release(); this.B[i * STRIDE] = 0; this.pieces[i] = null; this.gone.push(i); while (this.n && !this.pieces[this.n - 1]) this.n--; this.x.foodCount(this.n); }
+  remove(i) { if (!this.pieces[i]) return; this.pieces[i].home = this.IN[i]; this.IN[i] = 0; if (this.held?.piece === i) this.release(); this.B[i * STRIDE] = 0; this.pieces[i] = null; this.gone.push(i); while (this.n && !this.pieces[this.n - 1]) this.n--; this.x.foodCount(this.n); }
 
   // ------------------------------------------------------- blades and force --
   // World plane n . x = d in the piece's rest space.
@@ -122,7 +123,7 @@ export class Kitchen {
     if (parts.some((q) => measure(q.mesh).vol < p.vol * 0.004)) { if (parts.length === 2) return null; }
     const s = this.state(i), nw = unit(qrot(s.quat, n)), kids = parts.map((q) => { const c = measure(q.mesh).c, r = this.toWorld(i, c); return { q, pos: vadd(s.pos, r), vel: vadd(vadd(s.vel, cross(s.spin, r)), vmul(nw, -push * q.side)) }; });
     const stain = Array.from(this.ST.subarray(i * 4, i * 4 + 4)), held = this.held?.piece === i ? this.held : null; this.remove(i); const out = [];
-    for (const k of kids) { const r = this.place({ ...p, body: k.q, gen: p.gen + 1, stain, cool: 0.03 }, { ...s, pos: k.pos, vel: k.vel }); if (r) out.push(r); else this.puree({ ...p, body: k.q, vol: measure(k.q.mesh).vol }, k.pos, k.vel); }
+    for (const k of kids) { const r = this.place({ ...p, body: k.q, gen: p.gen + 1, stain, cool: 0.03, stuck: null }, { ...s, pos: k.pos, vel: k.vel }); if (r) out.push(r); else this.puree({ ...p, body: k.q, vol: measure(k.q.mesh).vol }, k.pos, k.vel); }
     if (held && out.length) this.grab({ piece: out.sort((a, b) => b.vol - a.vol)[0].slot, p: held.at }); return out;
   }
 
@@ -170,31 +171,33 @@ export class Kitchen {
     if (j.k < j.n) { if (f >= 1) { j.k++; j.t = 0; } } else if (j.t > 0.2) { if (!j.hits) this.missed++; this.chop = null; if (c.pos) this.put(c, [0, -9, 0], [0, 0, 0, 1]); }
   }
 
+  // What a piece lets out belongs to the vessel that it lies in, even when it is pressed against the wall.
+  from(p, spill) { this.x.waterInto(this.pieces[p.slot] === p ? this.IN[p.slot] : p.home || 0); spill(); this.x.waterInto(0); }
   particle() { return this.sim.water.d ** 3; }
   paint(slot, v) { this.PA.set(v, slot * 8); }
   // Juice leaves as liquid, and the piece keeps count of how much is left.
   juice(p, vol, at, vel = [0, 0, 0], speed = 0.4, r = 0.005) {
     const n = min(400, count(vol / this.particle())); if (!n) return 0; const j = p.food.puree; if (!j) return 0;
     this.paint(5, pureePaint({ ...j, visc: min(j.visc, 0.004) + 0.0005, S: j.S * 0.35, foam: 0.1, dens: 1.03 }));
-    for (let k = 0; k < n; k++) { const a = any(), s = cbrt(random()) * r; this.x.waterSpawn(at[0] + a[0] * s, max(at[1] + a[1] * s, 0.003), at[2] + a[2] * s, vel[0] + a[0] * speed * random(), vel[1] + abs(a[1]) * speed * random() * 0.8, vel[2] + a[2] * speed * random()); }
+    this.from(p, () => { for (let k = 0; k < n; k++) { const a = any(), s = cbrt(random()) * r; this.x.waterSpawn(at[0] + a[0] * s, max(at[1] + a[1] * s, 0.003), at[2] + a[2] * s, vel[0] + a[0] * speed * random(), vel[1] + abs(a[1]) * speed * random() * 0.8, vel[2] + a[2] * speed * random()); } });
     return n;
   }
   // The whole piece turns into pulp.
   puree(p, pos, vel, spin) {
     const n = count(p.vol / this.particle()), j = p.food.puree; if (!j) return; this.paint(5, pureePaint(j, p.food.melt?.at < 10 ? -8 : 18)); if (p.food.id === 'icecube') this.PA[5 * 8 + 7] = -30;      // the heat it takes to melt it
-    const at = this.inner(p, n, 6); for (let k = 0; k < n; k++) { const r = at[k] ? vsub(at[k], p.c || measure(p.body.mesh).c) : vmul(any(), 0.003), a = any(); this.x.waterSpawn(pos[0] + r[0], max(pos[1] + r[1], 0.003), pos[2] + r[2], vel[0] + a[0] * 0.05, vel[1] + a[1] * 0.05, vel[2] + a[2] * 0.05); }
+    const at = this.inner(p, n, 6); this.from(p, () => { for (let k = 0; k < n; k++) { const r = at[k] ? vsub(at[k], p.c || measure(p.body.mesh).c) : vmul(any(), 0.003), a = any(); this.x.waterSpawn(pos[0] + r[0], max(pos[1] + r[1], 0.003), pos[2] + r[2], vel[0] + a[0] * 0.05, vel[1] + a[1] * 0.05, vel[2] + a[2] * 0.05); } });
     this.note_(p.food.name, p.vol * 1e6, p.food.id, 'food');
   }
   mash(i) { const p = this.pieces[i], s = this.state(i); this.remove(i); this.puree(p, s.pos, s.vel); }
   note_(name, ml, id, type) { const q = this.ledger.get(id) || { id, name, ml: 0, type }; q.ml += ml; this.ledger.set(id, q); }
-  spillInside(p, at) { if (p.spilt || !p.food.inside) return; p.spilt = true; for (const q of this.pieces) if (q && q.food === p.food && q.seed === p.seed) q.spilt = true; const l = liquidById(p.food.inside.liquid); this.paint(5, paintOf(l)); this.drops(p.food.inside.ml * 1e-6, at, [0, 0, 0], 0.1, p.R * 0.45); this.note_(l.name, p.food.inside.ml, l.id, 'liquid'); }
+  spillInside(p, at) { if (p.spilt || !p.food.inside) return; p.spilt = true; for (const q of this.pieces) if (q && q.food === p.food && q.seed === p.seed) q.spilt = true; const l = liquidById(p.food.inside.liquid); this.paint(5, paintOf(l)); this.from(p, () => this.drops(p.food.inside.ml * 1e-6, at, [0, 0, 0], 0.1, p.R * 0.45)); this.note_(l.name, p.food.inside.ml, l.id, 'liquid'); }
   drops(vol, at, vel, speed, r) { for (let k = count(vol / this.particle()); k > 0; k--) { const a = any(), s = cbrt(random()) * r; this.x.waterSpawn(at[0] + a[0] * s, max(at[1] + a[1] * s, 0.003), at[2] + a[2] * s, vel[0] + a[0] * speed, vel[1] + a[1] * speed, vel[2] + a[2] * speed); } }
 
   crackEgg(i, dir) {
     const p = this.pieces[i], s = this.state(i); this.remove(i); const shell = this.kind('eggshell'); if (shell < 0) return;
-    const { mesh, food } = this.kinds[shell], whole = this.place({ kind: shell, food, body: { mesh, planes: [] }, sap: 0, gen: 0, seed: p.seed, cool: 0.4 }, { ...s, strain: undefined, elastic: undefined }); if (!whole) return;
+    const { mesh, food } = this.kinds[shell], whole = this.place({ kind: shell, food, body: { mesh, planes: [] }, sap: 0, gen: 0, seed: p.seed, cool: 0.4, home: p.home }, { ...s, strain: undefined, elastic: undefined }); if (!whole) return;
     const halves = this.split(whole.slot, unit(vadd([0, 1, 0], vmul(any(), 0.25))), 0.003 * (random() - 0.5), 0.22) || []; for (const h of halves) if (random() < 0.6) this.split(h.slot, unit(vadd(any(), [0, 0.2, 0])), dot(h.c, [0, 0, 0]) + 0.006, 0.12);
-    const at = [s.pos[0], max(s.pos[1], 0.012), s.pos[2]]; this.paint(5, paintOf(liquidById('eggwhite'))); this.drops(33e-6, at, s.vel.map((v) => v * 0.3), 0.06, 0.017); this.paint(5, paintOf(liquidById('eggyolk'))); this.drops(17e-6, at, s.vel.map((v) => v * 0.3), 0.01, 0.0135); this.note_('Egg', 50, 'egg', 'food');
+    const at = [s.pos[0], max(s.pos[1], 0.012), s.pos[2]]; this.paint(5, paintOf(liquidById('eggwhite'))); this.from(p, () => this.drops(33e-6, at, s.vel.map((v) => v * 0.3), 0.06, 0.017)); this.paint(5, paintOf(liquidById('eggyolk'))); this.from(p, () => this.drops(17e-6, at, s.vel.map((v) => v * 0.3), 0.01, 0.0135)); this.note_('Egg', 50, 'egg', 'food');
   }
 
   // Overloaded: how a food gives way. `dir`: the direction it was squeezed along, in its own frame.
@@ -223,7 +226,7 @@ export class Kitchen {
     for (const c of sim.colliders) if (c.on !== undefined) { const v = this.vessels[c.on]; c.off = vsub(c.pos, v.pos); c.tilt0 = c.quat.slice(); }
     for (const f of def.fill || []) { this.paint(4, paintOf(liquidById(f.liquid))); const n = this.x.waterFillVessel(this.vessels[f.vessel].slot, f.from || 0, f.to); this.note_(liquidById(f.liquid).name, n * this.particle() * 1e6, f.liquid, 'liquid'); }
     if (def.fill) this.x.waterRelax(def.relax ?? 20);
-    if (def.blender) this.blender = { rpm: 0, want: 0, angle: 0, speed: 0.7, ...def.blender };
+    if (def.blender) this.blender = { rpm: 0, want: 0, angle: 0, speed: 0.7, shut: 0, wait: 0, ...def.blender };
     if (def.heat) this.HT.set([1, def.heat.y, def.heat.r, def.heat.temp, def.heat.x || 0, def.heat.z || 0, def.heat.rate || 0.6]);
     for (const q of def.pieces || []) {      // cut: [n, d], one or more planes in the food's own frame; what lies beyond them is left out
       let p = this.add(q.food, q.at, { quat: q.quat || (q.turn ? axis(0, 1, 0, q.turn) : undefined), vel: q.vel });
@@ -233,7 +236,7 @@ export class Kitchen {
     if (def.pasta) this.pasta.setup(def.pasta);
     if (def.oven) this.oven = new Oven(this, def.oven);
     this.mallet = sim.colliders.find((c) => c.mallet) || null; if (this.mallet) { this.mallet.v = 0; this.park(this.mallet); }
-    this.measure();
+    this.vessels.forEach((v, i) => { v.fixed = def.oven ? 2 : i === def.blender?.vessel ? 1 : 0; }); this.ware.setup(); this.measure();
   }
   put(c, pos, quat = c.quat) { c.pos = pos; c.quat = quat; if (c.slot !== undefined) { this.sim.CO.set(pos, c.slot * 32 + 5); this.sim.CO.set(quat, c.slot * 32 + 8); } }
   jump(c) { if (c.slot !== undefined) { const o = c.slot * 32, C_ = this.sim.CO; for (let a = 0; a < 7; a++) C_[o + 12 + a] = C_[o + 5 + a]; } }
@@ -250,8 +253,8 @@ export class Kitchen {
     else { m.y += 0.9 * dt; if (m.y > m.at[1] + 0.2) return this.park(m); }
     this.poseMallet();
   }
-  // Height of the board or counter under a spot.
-  ground([x, , z]) { let y = 0; for (const c of this.sim.colliders) if (c.type === 1 && !c.ghost && abs(x - c.pos[0]) < c.dims[0] && abs(z - c.pos[2]) < c.dims[2]) y = max(y, c.pos[1] + c.dims[1]); return y; }
+  // Height of the board or counter under a spot: the highest top that is not above it.
+  ground([x, h, z]) { let y = 0; for (const c of this.sim.colliders) if (c.type === 1 && c.slot !== undefined && c.on === undefined && abs(x - c.pos[0]) < c.dims[0] && abs(z - c.pos[2]) < c.dims[2]) { const t = c.pos[1] + c.dims[1]; if (!(h < t - 0.02)) y = max(y, t); } return y; }
 
   // Height of the inside of a dish, or of the board, under a point.
   floorAt(p) {
@@ -260,19 +263,19 @@ export class Kitchen {
 
   // -- vessels in the hand
   grab({ piece = -1, vessel = -1, strand = false, p }) {
-    this.release(); if (strand) { if (this.x.pastaGrab(...p, 0.012) > 0) this.held = { strand: true, piece: -1, at: p }; return; } if (piece >= 0 && this.pieces[piece]) { this.held = { piece, at: p }; this.x.foodGrab(piece, ...p, 2600); this.x.foodWake(); }
+    this.release(); if (strand) { if (this.x.pastaGrab(...p, 0.012) > 0) this.held = { strand: true, piece: -1, at: p }; return; } if (piece >= 0 && this.pieces[piece]) { this.pieces[piece].stuck = null; this.held = { piece, at: p }; this.x.foodGrab(piece, ...p, 2600); this.x.foodWake(); }
     else if (vessel >= 0 && this.vessels[vessel]) { const v = this.vessels[vessel]; this.busy = null; if (this.blender?.vessel === vessel) this.blend({ on: false }); this.held = { vessel, piece: -1, off: vsub(v.pos, p), at: p, tip: 0 }; }
   }
   drag({ p, tip }) { const h = this.held; if (!h) return; if (tip !== undefined) h.tip = tip; if (!p) return; h.at = p; if (h.piece >= 0) this.x.foodDrag(...p); else if (h.strand) this.x.pastaDrag(...p); }
-  release() { const h = this.held; if (!h) return; if (h.piece >= 0) this.x.foodGrab(-1, 0, 0, 0, 0); else if (h.strand) this.x.pastaDrop(); else { const v = this.vessels[h.vessel]; v.home = [v.pos[0], this.ground(v.pos) + (v.lift || 0), v.pos[2]]; v.settle = true; } this.held = null; }
+  release() { const h = this.held; if (!h) return; if (h.piece >= 0) this.x.foodGrab(-1, 0, 0, 0, 0); else if (h.strand) this.x.pastaDrop(); else { const v = this.vessels[h.vessel]; v.home = [v.pos[0], this.ground(v.pos) + (v.lift || 0), v.pos[2]]; v.settle = 0.001; } this.held = null; }
 
   // Tips one vessel over another: `u` points from the first to the second, the lip stays above the middle of the target.
   pourFrom({ from = 0, to = 1 }) { const a = this.vessels[from], b = this.vessels[to]; if (!a || !b || this.busy) return; if (this.blender) this.blender.want = 0; this.busy = { a, b, t: 0, tip: 0, start: a.pos.slice(), full: this.holds(b).ml }; }
   pourStep(dt) {
     const j = this.busy; if (!j) return; const { a, b } = j, sa = shapeOf(a.vessel), sb = shapeOf(b.vessel), d = [b.pos[0] - j.start[0], 0, b.pos[2] - j.start[2]], l = hypot(...d) || 1, u = vmul(d, 1 / l), up = [0, 1, 0]; j.t += dt;
     if (j.done) j.tip = max(0, j.tip - 2.2 * dt); else if (j.t > 0.9) {
-      if (j.t - (j.last || 0) > 0.12) { j.last = j.t; const q = this.holds(b), w = this.holds(a); if (q.ml > sb.ml * 0.72 || w.ml < 12 || j.tip > 2.5 || j.t > 14) j.done = true; j.rate = q.ml - (j.seen ?? q.ml); j.seen = q.ml; }
-      j.tip = min(2.6, j.tip + dt * (j.rate > sb.ml * 0.035 ? -0.1 : 0.42));      // eases off while it runs well
+      if (j.t - (j.last || 0) > 0.12) { j.last = j.t; const q = this.holds(b), w = this.holds(a); j.rate = q.ml - (j.seen ?? q.ml); j.seen = q.ml; if (q.ml + 2.5 * max(0, j.rate) > sb.ml * 0.78 || w.ml < 12 || j.tip > 2.5 || j.t > 14) j.done = true; }
+      j.tip = min(2.6, j.tip + dt * (j.rate > sb.ml * 0.07 ? -0.4 : j.rate > sb.ml * 0.035 ? -0.1 : 0.42));      // eases off while it runs well
     }
     if (j.tip > 0.3 && a.quat[3] < 0.999) {      // the lip gathers what runs over it into one stream, right down to the glass
       const { FP, FV } = this.sim, top = b.pos[1] + sb.rim, R = sb.inner[63], l0 = vadd(a.pos, qrot(a.quat, vadd(vmul(u, sa.inner[63]), vmul(up, sa.rim)))), inv = qinv(a.quat);
@@ -286,18 +289,23 @@ export class Kitchen {
     const clear = -(sb.R + 0.007) + (j.tip < 1.5 ? 0.03 * Math.tan(j.tip) : 1), lip = vadd(vadd(b.pos, [0, sb.rim + 0.03, 0]), vmul(u, min(-sb.inner[63] * 0.3, clear))), quat = axis(u[2], 0, -u[0], j.tip), rim = vadd(vmul(u, sa.R), vmul(up, sa.rim)), over = vsub(lip, qrot(quat, rim)); over[1] = max(over[1], 0.004 + sa.ring[1][0] * sin(j.tip) + sa.R * 0.2 * sin(j.tip));
     const k = j.done && j.tip <= 0 ? 0 : 1;
     j.blend = clamp((j.blend || 0) + (k ? 1 : -1) * dt * 1.25, 0, 1); const e = j.blend * j.blend * (3 - 2 * j.blend), hop = 4 * e * (1 - e) * 0.04;
-    this.put(a, [0, 1, 2].map((c) => j.start[c] + (over[c] - j.start[c]) * e + (c === 1 ? hop : 0)), quat); if (!k && j.blend <= 0) { this.put(a, j.start, [0, 0, 0, 1]); this.busy = null; }
+    const at = [0, 1, 2].map((c) => j.start[c] + (over[c] - j.start[c]) * e + (c === 1 ? hop : 0)), from = j.high === undefined ? 0 : j.high - at[1] - 0.3 * dt; j.lift = this.ware.above(a, at, quat, b, from); at[1] += j.lift; j.high = at[1];      // over whatever stands in the way
+    this.put(a, at, quat); if (!k && j.blend <= 0) { this.put(a, j.start, [0, 0, 0, 1]); this.busy = null; }
   }
   carry(dt) {
-    const h = this.held; if (h?.vessel >= 0) {
-      const v = this.vessels[h.vessel], g = vadd(h.at, h.off); g[1] = max(g[1], this.ground(g) + (v.lift || 0)); const d = vsub(g, v.pos), l = vlen(d), s = min(1, (1.1 * dt) / (l || 1), dt * 14); v.tip = (v.tip || 0) + clamp((h.tip || 0) - (v.tip || 0), -2.4 * dt, 2.4 * dt); this.put(v, vadd(v.pos, vmul(d, s)), axis(0, 0, 1, -v.tip));
+    const h = this.held, led = new Map(), turn = (v, want, rate) => { const d = qmul(want, qinv(v.quat)), a = 2 * Math.acos(min(1, abs(d[3]))); return a < 0.12 ? want : qslerp(v.quat, want, min(1, (rate * dt) / a)); };      // a glass that lies on its side is stood up again
+    if (h?.vessel >= 0) {
+      const v = this.vessels[h.vessel], g = vadd(h.at, h.off); g[1] = max(g[1], this.ground([g[0], v.pos[1], g[2]]) + (v.lift || 0)); const d = vsub(g, v.pos), l = vlen(d), s = min(1, (1.1 * dt) / (l || 1), dt * 14); v.tip = (v.tip || 0) + clamp((h.tip || 0) - (v.tip || 0), -2.4 * dt, 2.4 * dt); this.put(v, vadd(v.pos, vmul(d, s)), turn(v, axis(0, 0, 1, -v.tip), 5)); led.set(v, 1); v.settle = false;
     }
-    for (const v of this.vessels) if (v.settle && !(h && this.vessels[h.vessel] === v)) { const d = vsub(v.home, v.pos), l = vlen(d); v.tip = (v.tip || 0) * Math.exp(-dt * 6); const s = min(1, (0.5 * dt) / (l || 1)); this.put(v, vadd(v.pos, vmul(d, s)), axis(0, 0, 1, -v.tip)); if (l < 1e-5 && abs(v.tip) < 0.002) { v.tip = 0; v.settle = false; this.put(v, v.home, [0, 0, 0, 1]); } }
-    this.pourStep(dt);
-    const q = this.blender; if (q) { q.rpm += (q.want - q.rpm) * min(1, dt * (q.want > q.rpm ? 3 : 2)); if (q.rpm < 2) q.rpm = q.want ? q.rpm : 0; q.angle += q.rpm * dt * 0.35; const v = this.vessels[q.vessel]; this.BL.set([q.rpm > 8 ? 1 : 0, v.slot, q.y, q.r, q.rpm, 55, 0.012, 0, q.rpm > 8 ? shapeOf(v.vessel).rim - 0.001 : 0, (this.sim.colliders.find((c) => c.lid && c.slot !== undefined)?.slot ?? -1) + 1]); q.time = q.rpm > 40 ? (q.time || 0) + dt : 0; this.sim.WP[this.sim.WI.blend] = q.rpm > 8 ? 1.4 * q.rpm / 260 : 0; }
+    for (const v of this.vessels) if (v.settle && !led.has(v)) { const d = vsub(v.home, v.pos), l = vlen(d); v.tip = (v.tip || 0) * Math.exp(-dt * 6); v.settle += dt; const s = min(1, (0.5 * dt) / (l || 1)); if ((l < 1e-4 && abs(v.tip) < 0.002) || v.settle > 3) { v.tip = 0; v.settle = false; v.rest = v.load ? 0 : 1; v.vel = [0, 0, 0]; v.om = [0, 0, 0]; if (l < 1e-3) this.put(v, v.home, [0, 0, 0, 1]); } else { this.put(v, vadd(v.pos, vmul(d, s)), turn(v, axis(0, 0, 1, -v.tip), 5)); led.set(v, 1); } }
+    const pour = this.busy; this.pourStep(dt); if (pour) led.set(pour.a, 2); this.ware.step(dt, led);
+    const q = this.blender; if (q) {      // the lid goes on first, and the blades start once it is shut
+      let filling = this.serving.some((j) => j.vessel === q.vessel) || (this.queue || []).some((j) => j.v === this.vessels[q.vessel]) || this.pieces.some((p) => p?.care > 0 && p.into === this.vessels[q.vessel] && !this.IN[p.slot]); q.fill = filling && q.want > 0 && !q.lid ? (q.fill || 0) + dt : 0; if (q.fill > 5) { this.serving = this.serving.filter((j) => j.vessel !== q.vessel); this.queue = (this.queue || []).filter((j) => j.v !== this.vessels[q.vessel]); this.sim.EM[FILL * 12] = 0; filling = false; }      // whoever switches on has waited long enough for the tap
+      const lid = !this.busy && (q.lid ? q.want > 0 || q.rpm > 4 : q.want > 0 && !filling), open = q.lid && lid ? this.BL[10] : lid || q.want > 0 ? 1 : 0, ready = open < 0.004; q.lid = lid; q.wait = lid && !ready ? q.wait + dt : 0; if (q.wait > 3) { q.on = false; q.want = 0; q.wait = 0; this.ajar = (this.ajar || 0) + 1; }
+      const want = ready || q.rpm > 20 ? q.want : 0; q.rpm += (want - q.rpm) * min(1, dt * (want > q.rpm ? 3 : 2)); if (q.rpm < 2) q.rpm = want ? q.rpm : 0; q.angle += q.rpm * dt * 0.35; const v = this.vessels[q.vessel]; this.BL.set([q.rpm > 8 ? 1 : 0, v.slot, q.y, q.r, q.rpm, 55, 0.012, 0, lid ? shapeOf(v.vessel).rim - 0.001 : 0, (this.sim.colliders.find((c) => c.lid && c.slot !== undefined)?.slot ?? -1) + 1]); q.time = q.rpm > 40 ? (q.time || 0) + dt : 0; this.sim.WP[this.sim.WI.blend] = q.rpm > 8 ? 1.4 * q.rpm / 260 : 0; }
     for (const c of this.sim.colliders) if (c.on !== undefined) {      // parts that belong to a vessel
       const v = this.vessels[c.on]; let t = c.tilt0; if (c.blade !== undefined && q) t = qmul(axis(0, 1, 0, q.angle + c.blade), t); const off = c.blade !== undefined && q ? qrot(axis(0, 1, 0, q.angle + c.blade), c.off0 || (c.off0 = c.off)) : c.off; let pos = vadd(v.pos, qrot(v.quat, off));
-      if (c.lid) { const on = q && q.rpm > 4 && v.pos[1] < 0.5; if (c.slot !== undefined) this.sim.CO[c.slot * 32 + 25] = on ? 1 : 0; c.show = clamp((c.show ?? 0) + (on ? 6 : -6) * dt, 0, 1); pos = c.show > 0 ? vadd(pos, [0, (1 - c.show) * 0.06, 0]) : [0, -9, 0]; }
+      if (c.lid) { const on = !!q?.lid; if (c.slot !== undefined) this.sim.CO[c.slot * 32 + 25] = on ? 1 : 0; c.show = clamp((c.show ?? 0) + (on ? 6 : -6) * dt, 0, 1); pos = c.show > 0 ? vadd(pos, qrot(v.quat, [0, (1 - c.show) * 0.06 + (on ? this.BL[10] : 0), 0])) : [0, -9, 0]; }
       this.put(c, pos, qmul(v.quat, t));
     }
   }
@@ -340,13 +348,13 @@ export class Kitchen {
         const v = p.into; if (v && B[b + X + 1] > v.pos[1] + shapeOf(v.vessel).rim - 0.01) { const x = B[b + X] - v.pos[0], z = B[b + X + 2] - v.pos[2], r = hypot(x, z), far = r - max(0.4 * shapeOf(v.vessel).inner[63], 0.004); if (far > 0) { const s = min(far * 14, 0.7) / r, f = min(dt * 18, 1); B[b + V] += (-x * s - B[b + V]) * f; B[b + V + 2] += (-z * s - B[b + V + 2]) * f; } } }      // let down by hand, not thrown in
       const wet = this.LQ[i * 12 + 6]; if (p.food.melt && wet > 0) this.melt(i, p, dt);
     }
-    if (this.tick++ % 12 === 0) this.measure();
+    if (this.tick++ % 12 === 0) { this.measure(); this.ware.weigh(); }
   }
   // Heat from the liquid eats into ice, butter and chocolate, and the liquid cools by the same amount.
   melt(i, p, dt) {
     const o = i * 12, T = this.LQ[o + 8], { at, liquid } = p.food.melt, over = T - at; this.LQ[o + 9] = at < 10 ? 0.5 : 0.15; this.LQ[o + 10] = min(at, 0) || at; if (over <= 0 || at < -10 && over <= 0) return;
     const rate = (at < 10 ? 0.0011 : 0.0025) * over / 20 * this.LQ[o + 1] / (p.R * cbrt(p.left)) * (at < -10 ? 1.5 : 3), was = p.left; p.left = max(0, p.left - rate * dt); p.owed = (p.owed || 0) + (was - p.left) * p.vol; const l = liquidById(liquid), one = this.particle();
-    if (p.owed > one) { this.paint(5, paintOf({ ...l, temp: max(at, 0) })); const s = this.state(i); while (p.owed > one) { p.owed -= one; const a = any(); this.x.waterSpawn(s.pos[0] + a[0] * p.R * 0.7, s.pos[1] - abs(a[1]) * p.R * 0.5, s.pos[2] + a[2] * p.R * 0.7, 0, 0, 0); } }
+    if (p.owed > one) { this.paint(5, paintOf({ ...l, temp: max(at, 0) })); const s = this.state(i); this.from(p, () => { while (p.owed > one) { p.owed -= one; const a = any(); this.x.waterSpawn(s.pos[0] + a[0] * p.R * 0.7, s.pos[1] - abs(a[1]) * p.R * 0.5, s.pos[2] + a[2] * p.R * 0.7, 0, 0, 0); } }); }
     if (p.left < 0.06) return this.remove(i); const k = cbrt(p.left), b = i * STRIDE; for (let a = 0; a < 3; a++) this.PP[i * 6 + a] = k - 1; this.B[b + MASS] = p.rho * p.vol * p.left; this.B[b + VOL] = p.vol * p.left; if (abs((p.shown || 1) - k) > 0.01) { const f = ((p.shown || 1) / k) ** 5; for (let a = 0; a < 9; a++) this.I[i * 9 + a] *= f; p.shown = k; this.x.pieceShaped(i); }
   }
 
@@ -365,12 +373,12 @@ export class Kitchen {
     transfer.push(a.buffer);
     if (this.newKinds.length) { msg.kinds = this.newKinds.map((k) => { const { id, food, field } = this.kinds[k]; return { k, id, style: food.style, col: food.col, p: food.p, gloss: food.gloss || 0, fuzz: food.fuzz || 0, bumpy: food.bumpy || 0, R: food.R, axis: food.axis === 'x' ? 1 : 0, bend: food.bend || 0, L: food.L || (food.axis === 'x' ? (food.box[1][0] - food.box[0][0]) / 2.1 : (food.box[1][1] - food.box[0][1]) / 2.1), field: { n: field.n, o: field.o, h: field.h, data: field.data.slice() } }; }); this.newKinds = []; }
     if (this.gone.length || this.fresh.length) { msg.gone = this.gone; msg.fresh = [...new Set(this.fresh)].filter((i) => this.pieces[i]).map((i) => { const p = this.pieces[i], m = p.body.mesh; return { i, id: p.id, kind: p.kind, food: p.food.id, pos: m.pos, nrm: m.nrm, tri: m.tri, tag: m.tag, deco: m.deco }; }); this.gone = []; this.fresh = []; }
-    const q = this.blender; msg.info = { read: this.read, pieces: this.pieces.reduce((s, p) => s + (p ? 1 : 0), 0), blender: q && { on: !!q.on, rpm: q.rpm, speed: q.speed }, busy: !!this.busy, queue: this.queue?.length || 0, mix: [...this.ledger.values()], missed: this.missed, full: this.full || 0, brim: this.brim || 0, chopping: !!this.chop, oven: this.oven?.info(), pasta: this.pasta.on ? this.pasta.info() : undefined }; if (this.pasta.on) msg.pasta = this.pasta.frame(transfer);
+    const q = this.blender; msg.info = { read: this.read, pieces: this.pieces.reduce((s, p) => s + (p ? 1 : 0), 0), blender: q && { on: !!q.on, rpm: q.rpm, speed: q.speed }, busy: !!this.busy, queue: this.queue?.length || 0, mix: [...this.ledger.values()], missed: this.missed, full: this.full || 0, brim: this.brim || 0, ajar: this.ajar || 0, chopping: !!this.chop, oven: this.oven?.info(), pasta: this.pasta.on ? this.pasta.info() : undefined }; if (this.pasta.on) msg.pasta = this.pasta.frame(transfer);
     return msg;
   }
   // After a reload of the page's side everything has to be sent again.
   resend() { this.restart = true; this.newKinds = this.kinds.map((_, k) => k); this.fresh = this.pieces.flatMap((p, i) => (p ? [i] : [])); this.gone = []; }
 
-  snapshot() { return this.pieces.flatMap((p, i) => (p ? [{ p: { ...p, stain: Array.from(this.ST.subarray(i * 4, i * 4 + 4)) }, s: this.state(i) }] : [])); }
+  snapshot() { return this.pieces.flatMap((p, i) => (p ? [{ p: { ...p, home: this.IN[i], stain: Array.from(this.ST.subarray(i * 4, i * 4 + 4)) }, s: this.state(i) }] : [])); }
   restore(list) { for (let i = 0; i < this.pieces.length; i++) this.remove(i); for (const { p, s } of list) { const k = this.kind(p.food.id); if (k >= 0) this.place({ ...p, kind: k }, s); } }
 }

@@ -35,12 +35,12 @@ export const VESSELS = [
 export const vesselById = (id) => VESSELS.find((v) => v.id === id) || VESSELS[1];
 
 const cache = new Map();
-// { nr, ny, h, y0, data, bottom, rim, inner[64], ring (closed outline), R, H, ml }
+// { nr, ny, h, y0, data, well, bottom, rim, inner[64], ring (closed outline), R, H, ml }
 export function shapeOf(id, cells = 24576) {
   if (cache.has(id)) return cache.get(id);
   const v = vesselById(id), o = smooth(v.out), n = smooth(v.inn), ring = [...o, ...n], R = max(...ring.map((p) => p[0])), H = max(...ring.map((p) => p[1])), pad = 0.004;
   let h = sqrt(((R + pad) * (H + 2 * pad)) / cells), nr, ny; for (;;) { nr = ceil((R + pad) / h) + 1; ny = ceil((H + 2 * pad) / h) + 1; if (nr * ny <= cells) break; h *= 1.01; }
-  const data = new Float32Array(nr * ny), y0 = -pad;
+  const data = new Float32Array(nr * ny), y0 = -pad, rim = v.inn[0][1], hollow = [...n, [0, rim]], well = new Float32Array(nr * ny);      // well: how far a point in the hollow is from its wall; all that is not hollow counts as wall
   for (let j = 0, q = 0; j < ny; j++) for (let i = 0; i < nr; i++, q++) {
     const x = i * h, y = y0 + j * h; let d = 1e9, inside = false;
     for (let a = 0, b = ring.length - 1; a < ring.length; b = a++) {
@@ -49,11 +49,16 @@ export function shapeOf(id, cells = 24576) {
       if (px === 0 && qx === 0) continue;      // the axis is not a surface
       const ex = qx - px, ey = qy - py, t = max(0, min(1, ((x - px) * ex + (y - py) * ey) / (ex * ex + ey * ey || 1e-12))); d = min(d, hypot(x - px - ex * t, y - py - ey * t));
     }
-    data[q] = inside ? -d : d;
+    data[q] = inside ? -d : d; let e = 1e9, open = y >= rim;
+    for (let a = 0, b = hollow.length - 1; a < hollow.length; b = a++) {
+      const [px, py] = hollow[b], [qx, qy] = hollow[a]; if (y < rim && qy > y !== py > y && x < ((px - qx) * (y - qy)) / (py - qy) + qx) open = !open; if (a === 0 || a === hollow.length - 1) continue;      // neither the axis nor the opening is a wall
+      const ex = qx - px, ey = qy - py, t = max(0, min(1, ((x - px) * ex + (y - py) * ey) / (ex * ex + ey * ey || 1e-12))); e = min(e, hypot(x - px - ex * t, y - py - ey * t));
+    }
+    well[q] = open ? e : -e;
   }
-  const bottom = v.inn[v.inn.length - 1][1], rim = v.inn[0][1], inner = new Float32Array(64); let ml = 0;
+  const bottom = v.inn[v.inn.length - 1][1], inner = new Float32Array(64); let ml = 0;
   for (let k = 0; k < 64; k++) { const y = bottom + ((rim - bottom) * k) / 63; let r = 0; for (let a = 1; a < n.length; a++) { const [r0, a0] = n[a - 1], [r1, a1] = n[a]; if ((a0 - y) * (a1 - y) <= 0 && a0 !== a1) r = max(r, r0 + ((r1 - r0) * (y - a0)) / (a1 - a0)); } inner[k] = r; ml += (PI * r * r * (rim - bottom)) / 63 * 1e6; }
-  const s = { id, nr, ny, h, y0, data, bottom, rim, inner, ring, R, H, ml }; cache.set(id, s); return s;
+  const s = { id, nr, ny, h, y0, data, well, bottom, rim, inner, ring, R, H, ml }; cache.set(id, s); return s;
 }
 
 // Turned mesh for opaque ware.

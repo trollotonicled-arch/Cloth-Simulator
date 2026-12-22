@@ -3,6 +3,7 @@ import { WASM_BASE64 } from './cloth-wasm.js';
 import { sceneById } from './scenes.js';
 import { bakeSDF } from './sdf.js';
 import { BodyLink } from '../body/link.js';
+import { distance } from '../body/ragdoll.js';
 import { Kitchen } from '../food/kitchen.js';
 import { shapeOf } from '../food/vessels.js';
 import { liquidById, paintOf } from '../food/liquids.js';
@@ -253,6 +254,9 @@ export class ClothSim {
     this.solid = [];
     this.CO.fill(0);
     for (const c of this.colliders) if (!c.ghost) this.addSolid(c);
+    // Rails, posts, pipes and ovens stop everything but the cloth that hangs from them. Spouts let their own water out.
+    const spouts = (this.scene?.water?.emitters || []).map((e) => e.pos);
+    for (const c of this.colliders) if (c.ghost && c.type < 5 && c.pos[1] > -5 && !(c.slat || c.handle || c.lid || c.blade !== undefined || c.element) && this.solid.length < MAXCOL - 6 && !spouts.some((q) => distance(c, ...q) < 0.05)) { const i = this.addSolid(c); if (i >= 0) this.CO[i * 32 + 30] = 1; }
     this.x.setColliders(this.solid.length);
   }
 

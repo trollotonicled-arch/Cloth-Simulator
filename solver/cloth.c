@@ -220,7 +220,9 @@ EXPORT(setMarks) void setMarks(int m) { nMark = m; }
 // A person: capsules (CO[k][28] set) that balls and water feel, and points on the skin that the cloth lies on.
 #define MAXSKIN 12288
 static vec4 SK0[MAXSKIN], SK1[MAXSKIN], SKN[MAXSKIN];      // positions at the start and end of the frame, normals
-static float HIT[MAXCOL][8];                               // impulse of balls on each capsule: sum of J, |J| p, |J|
+static float HIT[MAXCOL][8];                               // impulse of balls on each capsule: sum of J, |J| p, |J|; on a glass: J, moment about its foot, |J|
+static vec3 GVW[MAXCOL];                                   // speed that a limb or a glass has gained from being struck in this frame
+static float BLQ[MAXCOL][8];                               // liquid around a ball: level, share of its sides covered, velocity, density, viscosity
 static int nSkin;
 EXPORT(ptrSK0) vec4 *ptrSK0(void) { return SK0; }
 EXPORT(ptrSK1) vec4 *ptrSK1(void) { return SK1; }
@@ -1116,13 +1118,15 @@ static float boundRadius(const float *c) {
   return 1e6f;
 }
 
+static float cWas[MAXCOL + MAXPC][3];  // centre of a collider at the start of the substep
+
 static void refreshContacts(float skin) {
   for (int i = 0; i < nV; i++) CI[i] = -1;
   statContacts = 0; float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
   if (nPc) for (int i = 0; i < nV; i++) { const float *p = &P[i].x; for (int a = 0; a < 3; a++) { lo[a] = f_min(lo[a], p[a]); hi[a] = f_max(hi[a], p[a]); } }
   for (int e = 0; e < nCol + nPc; e++) {
     int k = e < nCol ? e : MAXCOL + e - nCol; const float *c = CO[k];
-    if (c[25] < 0.5f || c[28] > 0.5f) continue;
+    if (c[25] < 0.5f || c[28] > 0.5f || c[30] > 0.5f) continue;      // 30: a rail that the cloth hangs from
     if (e >= nCol) { float r = cRad[k] + skin; int off = 0; for (int a = 0; a < 3; a++) if (cPos[k][a] + r < lo[a] || cPos[k][a] - r > hi[a]) off = 1; if (off) continue; }
     float R = cRad[k] + skin, R2 = R * R;
     vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]);
@@ -1137,6 +1141,10 @@ static void refreshContacts(float skin) {
       if (sphere) {
         float l = f_sqrt(l2) + 1e-12f;
         n = mul3(rel, 1.0f / l); d = l - c[1];
+        if (c[20] > 0.5f && k < MAXCOL) {      // a point that tension has drawn into or across a ball goes back to the side that it came from
+          vec3 r0 = v3(Q[i].x - cWas[k][0], Q[i].y - cWas[k][1], Q[i].z - cWas[k][2]), m = sub3(rel, r0); float l0 = len3(r0), mm = d3(m, m);
+          if (l0 > 0.7f * c[1]) { vec3 u = mul3(r0, 1 / l0), q = add3(r0, mul3(m, f_clamp(-d3(r0, m) / (mm + 1e-12f), 0, 1))); if (len3(q) < 0.85f * c[1]) { n = u; d = d3(u, rel) - c[1]; } }
+        }
       } else {
         vec3 lp = qrotInv(cRot[k], rel);
         d = shapeDist(c, lp, &n);
@@ -1227,6 +1235,91 @@ INLINE void friction(int i, vec3 n, vec3 sv, float depth, float mu) {
   P[i].x -= d.x * s; P[i].y -= d.y * s; P[i].z -= d.z * s;
 }
 
+// Balls and the faces of the cloth. Points alone would let a ball through wherever the mesh is wider than the ball or is
+// drawn apart, so every triangle near a ball takes part, and the ball stays on the side that it came from.
+#define MAXBT 16384
+static int32_t BTT[MAXBT]; static int16_t BTB[MAXBT]; static float BRD[MAXCOL + MAXPC]; static int nBT, tinyBall;
+static vec3 HLD[MAXCOL], HLN[MAXCOL]; static float pieceCore(int i);  // way back that tight cloth asks of a ball, and the sum of the normals where cloth lies on it
+
+static void nearBalls(float dt) {
+  nBT = tinyBall = 0; if (!nT) return; float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}; int any = 0;
+  for (int k = 0; k < nCol; k++) if (CO[k][20] > 0.5f && CO[k][25] > 0.5f && CO[k][0] == 0) any = 1;
+  if (nPc) any = 1;
+  if (!any) return;
+  for (int i = 0; i < nV; i++) { const float *p = &P[i].x; for (int a = 0; a < 3; a++) { lo[a] = f_min(lo[a], p[a]); hi[a] = f_max(hi[a], p[a]); } }
+  for (int e = 0; e < nCol + nPc; e++) {
+    int k = e < nCol ? e : MAXCOL + e - nCol; const float *c = CO[k]; if (c[20] < 0.5f || c[25] < 0.5f || (e < nCol && c[0] != 0)) continue;
+    float rad = e < nCol ? c[1] : cRad[k], R = rad + PR[PR_THICK] + 0.03f + 2.0f * PR[PR_SPACING] + (f_sqrt(sqr(c[22]) + sqr(c[23]) + sqr(c[24])) + 1.0f) * dt * 1.3f, R2 = R * R; int off = 0;
+    for (int a = 0; a < 3; a++) if (cPos[k][a] + R < lo[a] || cPos[k][a] - R > hi[a]) off = 1;
+    if (off) continue;
+    if (e >= nCol) rad = 0.9f * pieceCore(e - nCol);
+    BRD[k] = rad; if (rad < 0.002f) continue;
+    if (rad < 3.0f * PR[PR_SPACING]) tinyBall = 1;
+    v128_t cp = wasm_f32x4_make(cPos[k][0], cPos[k][1], cPos[k][2], 0);
+    for (int t = 0; t < nT && nBT < MAXBT; t++) { v128_t d = vsub(vl(P + TR[t * 3]), cp); if (dot3(d, d) < R2) { BTT[nBT] = t; BTB[nBT++] = (int16_t)k; } }
+  }
+}
+
+// Cloth that is pulled tight between the ball and the place it hangs from cannot follow any further: the ball has to stop.
+INLINE void holdBack(int k, int i, vec3 n) {
+  HLN[k] = add3(HLN[k], n); int a = LA[i]; if (a < 0 || a == i) return;
+  vec3 u = v3(P[a].x - P[i].x, P[a].y - P[i].y, P[a].z - P[i].z); float l = len3(u), e = l - LD[i] * 1.05f - 0.004f; if (e <= 0) return;
+  float c = -d3(n, u) / l; if (c < 0.12f) return;
+  float w = f_min(e / c, 0.03f) + d3(n, HLD[k]); if (w > 0) HLD[k] = sub3(HLD[k], mul3(n, w));
+}
+
+// Barycentric place of the point of a triangle (a, a + ab, a + ac) that is nearest to a + ap.
+INLINE vec3 nearTri(vec3 ab, vec3 ac, vec3 ap) {
+  float d1 = d3(ab, ap), d2 = d3(ac, ap); if (d1 <= 0 && d2 <= 0) return v3(1, 0, 0);
+  float ll = d3(ab, ab), lc = d3(ac, ac), bc = d3(ab, ac), e3 = d1 - ll, e4 = d2 - bc; if (e3 >= 0 && e4 <= e3) return v3(0, 1, 0);
+  float vc = d1 * e4 - e3 * d2; if (vc <= 0 && d1 >= 0 && e3 <= 0) { float v = d1 / (d1 - e3); return v3(1 - v, v, 0); }
+  float e5 = d1 - bc, e6 = d2 - lc; if (e6 >= 0 && e5 <= e6) return v3(0, 0, 1);
+  float vb = e5 * d2 - d1 * e6; if (vb <= 0 && d2 >= 0 && e6 <= 0) { float w = d2 / (d2 - e6); return v3(1 - w, 0, w); }
+  float va = e3 * e6 - e5 * e4; if (va <= 0 && e4 - e3 >= 0 && e5 - e6 >= 0) { float w = (e4 - e3) / ((e4 - e3) + (e5 - e6)); return v3(0, 1 - w, w); }
+  float q = 1 / (va + vb + vc); return v3(1 - (vb + vc) * q, vb * q, vc * q);
+}
+
+static int32_t BTH[1024]; static int nBTH;      // the faces that touched a ball
+static void ballFaces(int again) {
+  float th = PR[PR_THICK]; if (!again) nBTH = 0;
+  for (int g_ = 0, end = again ? nBTH : nBT; g_ < end; g_++) {
+    int e = again ? BTH[g_] : g_, t = BTT[e] * 3, k = BTB[e], v[3] = {TR[t], TR[t + 1], TR[t + 2]}; float r = BRD[k] + th;
+    #define VP(A, i) v3(A[i].x, A[i].y, A[i].z)
+    vec3 c = v3(cPos[k][0], cPos[k][1], cPos[k][2]), a = VP(P, v[0]), ab = sub3(VP(P, v[1]), a), ac = sub3(VP(P, v[2]), a), ap = sub3(c, a), mid = sub3(ap, mul3(add3(ab, ac), 1.0f / 3)); float far = r + 0.03f + f_sqrt(f_max(d3(ab, ab), d3(ac, ac))); if (d3(mid, mid) > far * far) continue;
+    vec3 n = x3(ab, ac); float A2 = d3(n, n); if (A2 < 1e-16f) continue;
+    float A = f_sqrt(A2), d; n = mul3(n, 1 / A); float s = d3(ap, n); if (f_abs(s) > r + 0.05f) continue;
+    vec3 a0 = VP(Q, v[0]), b0 = sub3(VP(Q, v[1]), a0), c0 = sub3(VP(Q, v[2]), a0), p0 = sub3(v3(cWas[k][0], cWas[k][1], cWas[k][2]), a0), m0 = x3(b0, c0); float s0 = d3(p0, m0) / (len3(m0) + 1e-12f); vec3 b;
+    if (s0 * s < 0) {      // the centre has changed sides: did it go through this face?
+      float f = s0 / (s0 - s), g = 1 - f; vec3 A1 = add3(mul3(b0, g), mul3(ab, f)), A3 = add3(mul3(c0, g), mul3(ac, f)), X = add3(mul3(p0, g), mul3(ap, f)), M = x3(A1, A3); float M2 = d3(M, M) + 1e-20f, u = d3(x3(X, A3), M) / M2, w = d3(x3(A1, X), M) / M2;
+      if (u < -0.05f || w < -0.05f || u + w > 1.05f) continue;
+      u = f_clamp(u, 0, 1); w = f_clamp(w, 0, 1 - u); b = v3(1 - u - w, u, w); if (s0 < 0) n = mul3(n, -1); d = r + f_abs(s);
+    } else {
+      b = nearTri(ab, ac, ap); vec3 o = sub3(ap, add3(mul3(ab, b.y), mul3(ac, b.z))); float l = len3(o); d = r - l; if (d <= 0 || l < 1e-6f || b.x > 0.999f || b.y > 0.999f || b.z > 0.999f) continue;      // corners belong to the points
+      n = mul3(o, 1 / l);
+    }
+    float w0 = P[v[0]].w, w1 = P[v[1]].w, w2 = P[v[2]].w, w = b.x * b.x * w0 + b.y * b.y * w1 + b.z * b.z * w2, W = 1.0f / f_max(CO[k][21], 1e-3f); vec3 o = mul3(n, -1);
+    if (!again && nBTH < 1024) BTH[nBTH++] = e;
+    if (w <= 0) { if (k < MAXCOL) { HLD[k] = add3(HLD[k], mul3(n, d)); HLN[k] = add3(HLN[k], o); } continue; }
+    float q = d / (w + W); vec3 f = mul3(n, -q);
+    P[v[0]].x += f.x * b.x * w0; P[v[0]].y += f.y * b.x * w0; P[v[0]].z += f.z * b.x * w0;
+    P[v[1]].x += f.x * b.y * w1; P[v[1]].y += f.y * b.y * w1; P[v[1]].z += f.z * b.y * w1;
+    P[v[2]].x += f.x * b.z * w2; P[v[2]].y += f.y * b.z * w2; P[v[2]].z += f.z * b.z * w2;
+    cImp[k][0] -= f.x; cImp[k][1] -= f.y; cImp[k][2] -= f.z;
+    if (k < MAXCOL) for (int j = 0; j < 3; j++) holdBack(k, v[j], o);
+    #undef VP
+  }
+}
+
+static void pullBalls(float dt) {
+  for (int k = 0; k < nCol; k++) {
+    float s = len3(HLD[k]), l = len3(HLN[k]), *c = CO[k]; vec3 n = mul3(HLN[k], -1 / (l + 1e-9f)); HLD[k] = HLN[k] = v3(0, 0, 0); if (s <= 0 || l < 0.1f) continue;
+    // a tight sheet presses evenly wherever it lies on the ball, so its pull points along the mean of those directions
+    float v = c[22] * n.x + c[23] * n.y + c[24] * n.z, dv = f_min(s / dt, f_max(0, -v) + 0.1f);
+    if (PR[PR_TEAR] > 0) dv = f_min(dv, 2500.0f * 2 * c[1] * dt / f_max(c[21], 1e-3f));      // about what cloth carries where it bursts, over the width of the ball; beyond that it rips
+    c[22] += n.x * dv; c[23] += n.y * dv; c[24] += n.z * dv; for (int a = 0; a < 3; a++) cVel[k][a] = c[22 + a];
+  }
+}
+
 static void solveContacts(float dt, float f, float df) {
   float th = PR[PR_THICK];
   float mu = PR[PR_FRICTION], muF = PR[PR_FLOORFRIC], ts = th + f_min(0.22f * PR[PR_SPACING], 0.0055f);      // a wider gap on the body keeps fingers and toes from showing between the points of the cloth
@@ -1247,6 +1340,7 @@ static void solveContacts(float dt, float f, float df) {
         if (CO[k][20] > 0.5f) {
           float m = 1.0f / w;
           cImp[k][0] += n.x * d * m; cImp[k][1] += n.y * d * m; cImp[k][2] += n.z * d * m;
+          if (k < MAXCOL) holdBack(k, i, n);
           if (k >= MAXCOL) { vec3 t = x3(rel, mul3(n, d * m)); cTrq[k][0] += t.x; cTrq[k][1] += t.y; cTrq[k][2] += t.z; }
         }
       }
@@ -1268,22 +1362,34 @@ static void solveContacts(float dt, float f, float df) {
       friction(i, v3(0, 1, 0), v3(0, 0, 0), d, muF);
     }
   }
+  if (nBT) { ballFaces(0); if (nBTH) ballFaces(!tinyBall); pullBalls(dt); }      // next to a ball no wider than a few points every face is looked at twice
 }
 
 // Dynamic balls: gravity, floor, each other, static shapes; cloth reaction comes in as impulse.
-static void stepBalls(float dt) {
+INLINE void giveWay(int q, vec3 n, float j, vec3 p) {      // what was struck takes up the blow with its own mass
+  float *h = HIT[q], m = f_max(CO[q][21], 0.02f); h[0] -= n.x * j; h[1] -= n.y * j; h[2] -= n.z * j; h[6] += j;
+  if (CO[q][0] == 6) { vec3 t = x3(sub3(p, v3(cPos[q][0], cPos[q][1], cPos[q][2])), mul3(n, -j)); h[3] += t.x; h[4] += t.y; h[5] += t.z; } else { h[3] += j * p.x; h[4] += j * p.y; h[5] += j * p.z; }
+  GVW[q] = sub3(GVW[q], mul3(n, j / m));
+}
+static void ballsMove(float dt, float part) {      // part: share of the cloth's push that belongs to this short step
   for (int k = 0; k < nCol; k++) {
     float *c = CO[k];
     if (c[20] < 0.5f || c[25] < 0.5f) continue;
     float im = 1.0f / f_max(c[21], 1e-3f);
-    for (int a = 0; a < 3; a++) {
+    if (part > 0) for (int a = 0; a < 3; a++) {
       // clamp reaction so a stiff sheet cannot fling a ball away
-      float j = cImp[k][a] / dt * im;
+      float j = cImp[k][a] / (dt * part) * im;
       c[22 + a] += f_clamp(j, -2.5f, 2.5f);
       cImp[k][a] = 0;
     }
     c[23] -= PR[PR_GRAVITY] * dt;
-    float drag = 1.0f - 0.04f * dt;
+    // the air slows a light ball far more than a heavy one: 0.5 rho Cd A v2
+    float spd = f_sqrt(c[22] * c[22] + c[23] * c[23] + c[24] * c[24]), drag = 1.0f / (1.0f + (0.5f * 1.2f * 0.47f * 3.1416f * c[1] * c[1] * spd * im + 0.01f) * dt);
+    if (BLQ[k][1] > 0) {      // Archimedes on the part of the ball below the surface, drag and the liquid that has to move with it
+      const float *L = BLQ[k]; float R = c[1], h = f_clamp(L[0] - cPos[k][1] + R, 0, 2 * R), V = 1.0472f * h * h * (3 * R - h) * L[1], full = 4.18879f * R * R * R, m = c[21], M = m + 0.5f * L[5] * V;
+      c[23] += dt * PR[PR_GRAVITY] * (L[5] * V / M + 1 - m / M); vec3 u = v3(L[2] - c[22], L[3] - c[23], L[4] - c[24]); float in = V / full, kd = in * (0.5f * L[5] * 3.1416f * R * R * 0.6f * len3(u) + 18.8f * R * L[6]) / M, f = 1 - 1 / (1 + kd * dt);
+      c[22] += u.x * f; c[23] += u.y * f; c[24] += u.z * f;
+    }
     for (int a = 0; a < 3; a++) { c[22 + a] *= drag; cPos[k][a] += c[22 + a] * dt; }
     float r = c[1];
     if (PR[PR_FLOOR] > 0.5f && cPos[k][1] < r) {
@@ -1293,7 +1399,7 @@ static void stepBalls(float dt) {
     }
     for (int q = 0; q < nCol; q++) {
       if (q == k || CO[q][25] < 0.5f) continue;
-      int dyn = CO[q][20] > 0.5f, body = CO[q][28] > 0.5f;
+      int dyn = CO[q][20] > 0.5f, body = CO[q][28] > 0.5f || (CO[q][0] == 6 && CO[q][21] > 0);      // body: gives way when struck
       if (dyn && q < k) continue;
       vec3 rel = v3(cPos[k][0] - cPos[q][0], cPos[k][1] - cPos[q][1], cPos[k][2] - cPos[q][2]);
       if (len3(rel) > cRad[q] + r) continue;
@@ -1306,11 +1412,12 @@ static void stepBalls(float dt) {
         cPos[k][a] -= na * d * wa / ws; cPos[q][a] += na * d * wb / ws;
       }
       vec3 rv = v3(c[22] - (dyn ? CO[q][22] : cVel[q][0]), c[23] - (dyn ? CO[q][23] : cVel[q][1]), c[24] - (dyn ? CO[q][24] : cVel[q][2]));
+      if (body) rv = sub3(rv, GVW[q]); else if (!dyn) rv = sub3(rv, x3(v3(cAng[q][0], cAng[q][1], cAng[q][2]), sub3(v3(cPos[k][0] - n.x * r, cPos[k][1] - n.y * r, cPos[k][2] - n.z * r), v3(cPos[q][0], cPos[q][1], cPos[q][2]))));
       float vn = d3(rv, n);
       if (vn < 0) {
         // a limb gives way: it answers with its own mass and little bounce
-        float j = body ? -(vn < -0.4f ? 1.15f : 1.0f) * vn / (wa + 1.0f / f_max(CO[q][21], 0.5f)) : -(1.0f + (vn < -0.4f ? 0.4f : 0.0f)) * vn / ws;
-        if (body) { float *h = HIT[q]; h[0] -= n.x * j; h[1] -= n.y * j; h[2] -= n.z * j; h[3] += j * (cPos[k][0] - n.x * r); h[4] += j * (cPos[k][1] - n.y * r); h[5] += j * (cPos[k][2] - n.z * r); h[6] += j; }
+        float j = body ? -(vn < -0.4f ? 1.15f : 1.0f) * vn / (wa + 1.0f / f_max(CO[q][21], CO[q][0] == 6 ? 0.02f : 0.4f)) : -(1.0f + (vn < -0.4f ? 0.4f : 0.0f)) * vn / ws;
+        if (body) giveWay(q, n, j, v3(cPos[k][0] - n.x * r, cPos[k][1] - n.y * r, cPos[k][2] - n.z * r));
         c[22] += n.x * j * wa; c[23] += n.y * j * wa; c[24] += n.z * j * wa;
         if (dyn) { CO[q][22] -= n.x * j * wb; CO[q][23] -= n.y * j * wb; CO[q][24] -= n.z * j * wb; }
       }
@@ -1326,6 +1433,12 @@ static void stepBalls(float dt) {
     for (int a = 0; a < 3; a++) cVel[k][a] = c[22 + a];
     cAng[k][0] = w.x; cAng[k][1] = 0; cAng[k][2] = w.z;
   }
+}
+
+// A small, fast ball moves in steps shorter than its own radius, so that it cannot skip over a thin wall.
+static void stepBalls(float dt) {
+  int n = 1; for (int k = 0; k < nCol; k++) if (CO[k][20] > 0.5f && CO[k][25] > 0.5f) { float v = f_sqrt(sqr(CO[k][22]) + sqr(CO[k][23]) + sqr(CO[k][24])); int m = (int)(v * dt / (0.4f * CO[k][1])) + 1; if (m > n) n = m > 12 ? 12 : m; }
+  for (int i = 0; i < n; i++) ballsMove(dt / n, i == 0 ? n : 0);
 }
 
 #include "food.c"
@@ -2105,8 +2218,9 @@ EXPORT(step) int step(float dt) {
   if (nPc) foodBegin(dt);
   int wet = WP[WP_SPACING] > 0, wEvery = sub <= 4 ? 2 : sub <= 6 ? 3 : 4;
   for (int e = 0, on = nF; e < MAXEMIT; e++) { if (EMT[e][0] > 0.5f) on = 1; if (e == MAXEMIT - 1 && !on && !wetCloth) wet = 0; }
-  for (int k = 0; k < nCol; k++) for (int a = 0; a < 8; a++) HIT[k][a] = 0;
+  for (int k = 0; k < nCol; k++) { GVW[k] = v3(0, 0, 0); for (int a = 0; a < 8; a++) HIT[k][a] = 0; if (!wet) BLQ[k][1] = 0; }
   if (nSkin && nV) skinGrid();
+  nearBalls(dt);
   updatePlastic();
   computeWind();
   if (wet) wick(dt);
@@ -2118,9 +2232,12 @@ EXPORT(step) int step(float dt) {
     if (wet) waterPredict(h);
     applyKinematics((float)(s + 1) / sub);
     colliderPose((float)s / sub, (float)(s + 1) / sub, h);
+    for (int k = 0; k < nCol; k++) for (int a = 0; a < 3; a++) cWas[k][a] = cPos[k][a];
+    for (int k = MAXCOL; k < MAXCOL + nPc; k++) for (int a = 0; a < 3; a++) cWas[k][a] = cPos[k][a];
     stepBalls(h);
     malletMove(h);
-    if (nPc) { foodPredict(h); foodBlades(h); if (s % 3 == 0) foodRefresh(3 * h); foodSolve(h); malletHit(); foodVelocities(h); }
+    if (s % 3 == 0) lidMove(3 * h);      // also when nothing solid is left in the jar
+    if (nPc) { foodPredict(h); foodBlades(h); if (s % 3 == 0) foodRefresh(3 * h); foodSolve(h); foodWell(); malletHit(); foodVelocities(h); }
     if (nPN) pastaStep(h, s, sub, 4);
     solveStretch(h, s & 1);
     if ((wetCloth & 2) || laden) for (int k = 0; k < 4; k++) solveStretch(h, (s ^ k ^ 1) & 1);      // water is heavy: carry the load without rubbery stretch
@@ -2147,6 +2264,7 @@ EXPORT(step) int step(float dt) {
       vs(V + i, wasm_f32x4_replace_lane(v, 3, 0.0f));
     }
   }
+  if (nPc) foodWellAll();
   if (nPN) { if (!wet) pastaWater(dt); pastaEnd(dt); }
   gp0 = gp1;
   for (int k = 0; k < nCol; k++) {

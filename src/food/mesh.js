@@ -176,9 +176,10 @@ export function cutBody(body, n, d, id) {
 }
 
 // Well spread points of a surface, corners first.
-export function spread(pos, n, c) {
+export function spread(pos, n, c, have) {      // have: points that are there already
   const nv = pos.length / 3, d = new Float32Array(nv).fill(1e9), out = []; if (!nv) return out; let at = 0, far = -1;
   for (let i = 0; i < nv; i++) { const e = (pos[i * 3] - c[0]) ** 2 + (pos[i * 3 + 1] - c[1]) ** 2 + (pos[i * 3 + 2] - c[2]) ** 2; if (e > far) { far = e; at = i; } }
+  if (have?.length) { let b = -1; for (let i = 0; i < nv; i++) { for (const v of have) { const e = (pos[i * 3] - v[0]) ** 2 + (pos[i * 3 + 1] - v[1]) ** 2 + (pos[i * 3 + 2] - v[2]) ** 2; if (e < d[i]) d[i] = e; } if (d[i] > b) { b = d[i]; at = i; } } }
   for (let k = 0; k < n; k++) {
     const x = pos[at * 3], y = pos[at * 3 + 1], z = pos[at * 3 + 2]; out.push([x, y, z]); let b = -1;
     for (let i = 0; i < nv; i++) { const e = (pos[i * 3] - x) ** 2 + (pos[i * 3 + 1] - y) ** 2 + (pos[i * 3 + 2] - z) ** 2; if (e < d[i]) d[i] = e; if (d[i] > b) { b = d[i]; at = i; } }
@@ -191,3 +192,17 @@ export const sampleField = ({ n, o, h, data }, x, y, z) => {
   const X = max(0, min(n[0] - 1.001, (x - o[0]) / h)), Y = max(0, min(n[1] - 1.001, (y - o[1]) / h)), Z = max(0, min(n[2] - 1.001, (z - o[2]) / h)), i = floor(X), j = floor(Y), k = floor(Z), a = X - i, b = Y - j, c = Z - k, at = (p, q, r) => data[((k + r) * n[1] + j + q) * n[0] + i + p], l = (u, v, t) => u + (v - u) * t;
   return l(l(l(at(0, 0, 0), at(1, 0, 0), a), l(at(0, 1, 0), at(1, 1, 0), a), b), l(l(at(0, 0, 1), at(1, 0, 1), a), l(at(0, 1, 1), at(1, 1, 1), a), b), c);
 };
+
+// Directions spread evenly over the sphere.
+const around = (n, turn = 0) => Array.from({ length: n }, (_, i) => { const y = 1 - (2 * i + 1) / n, r = Math.sqrt(1 - y * y), a = i * 2.399963 + turn; return [r * Math.cos(a), y, r * Math.sin(a)]; });
+const DIRS = around(96, 0.4);
+// Points that a piece touches others with: how far it reaches in each direction decides, so that no corner is missed, and
+// the rest is spread over its sides. `slack` is what still sticks out between them.
+export function outposts(pos, n, c) {
+  const m = pos.length, best = DIRS.map((d) => { let b = -1e9, at = 0; for (let i = 0; i < m; i += 3) { const e = pos[i] * d[0] + pos[i + 1] * d[1] + pos[i + 2] * d[2]; if (e > b) { b = e; at = i; } } return { b, at }; }), out = [], got = new Set();
+  // the direction that is served worst so far names the next point
+  const reach = DIRS.map(() => -1e9), want = Math.ceil(n * 0.7);
+  while (out.length < want) { let w = 0, k = -1; for (let j = 0; j < DIRS.length; j++) { const e = best[j].b - reach[j]; if (e > w) { w = e; k = j; } } if (k < 0 || w < 2e-5) break; const i = best[k].at, v = [pos[i], pos[i + 1], pos[i + 2]]; got.add(i); out.push(v); for (let j = 0; j < DIRS.length; j++) reach[j] = Math.max(reach[j], v[0] * DIRS[j][0] + v[1] * DIRS[j][1] + v[2] * DIRS[j][2]); }
+  let slack = 0; for (let j = 0; j < DIRS.length; j++) slack = Math.max(slack, best[j].b - reach[j]);
+  for (const v of spread(pos, n - out.length, c, out)) out.push(v); return { pts: out, slack };
+}

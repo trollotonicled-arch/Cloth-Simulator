@@ -14,7 +14,7 @@ export class Ragdoll {
     this.tone = 1; this.strength = Float64Array.from(rig.joints, () => 1); this.gravity = 9.81; this.friction = 0.75; this.floor = true; this.colliders = [];
     this.root = { on: 0, x: [0, 0, 0], q: [0, 0, 0, 1], v: [0, 0, 0], px: null, fh: 450, fv: 950, tq: 420, kh: 5200, kv: 15000 };
     this.grips = new Map(); this.pushes = [];
-    const c = rig.contacts; this.cs = Uint8Array.from(c, (p) => p.s); this.cr = Float64Array.from(c.flatMap((p) => p.r)); this.cl = new Float64Array(c.length); this.load = new Float64Array(n); this.touching = 0;
+    const c = rig.contacts; this.cs = Uint8Array.from(c, (p) => p.s); this.cr = Float64Array.from(c.flatMap((p) => p.r)); this.cl = new Float64Array(c.length); this.cn = new Float64Array(c.length * 3); this.loose = false; this.load = new Float64Array(n); this.touching = 0;
     this.caps = rig.capsules.map((k) => ({ s: k.s, a: vsub(k.a, rig.seg[k.s].com), b: vsub(k.b, rig.seg[k.s].com), r: k.r, wa: [0, 0, 0], wb: [0, 0, 0] }));
     this.pairs = []; const base = (i) => rig.seg[this.caps[i].s];
     for (let i = 0; i < this.caps.length; i++) for (let j = i + 1; j < this.caps.length; j++) {
@@ -91,6 +91,8 @@ export class Ragdoll {
         const p = [this.pq[i * 4], this.pq[i * 4 + 1], this.pq[i * 4 + 2], this.pq[i * 4 + 3]], d = qmul(this.getQ(i), qinv(p)), g = (d[3] < 0 ? -2 : 2) / h; for (let a = 0; a < 3; a++) w[o + a] = d[a] * g;
         const sp = Math.hypot(w[o], w[o + 1], w[o + 2]), lim = 38; if (sp > lim) for (let a = 0; a < 3; a++) w[o + a] *= lim / sp;
       }
+      // a body that falls does not bounce: what pushed it out of the floor leaves no speed behind
+      if (this.loose) for (let c = 0; c < this.cs.length; c++) { if (!(this.cl[c] > 0)) continue; const i = this.cs[c], n_ = [this.cn[c * 3], this.cn[c * 3 + 1], this.cn[c * 3 + 2]], r = qrot(this.getQ(i), [this.cr[c * 3], this.cr[c * 3 + 1], this.cr[c * 3 + 2]]), o = i * 3, vp = vadd([v[o], v[o + 1], v[o + 2]], vcross([w[o], w[o + 1], w[o + 2]], r)), vn = vdot(vp, n_); if (vn < 0.1) continue; const t = vcross(r, n_), ti = this.invI(i, t), j = -(vn - 0.1) / (this.im[i] + vdot(t, ti)); for (let a = 0; a < 3; a++) { v[o + a] += n_[a] * j * this.im[i]; w[o + a] += ti[a] * j; } }
       // tissue and muscles damp the joints; an active muscle damps towards the motion it wants
       for (let k = 0; k < J.length; k++) {
         const j = J[k], t = this.strength[k] * this.tone, qp = this.getQ(j.p), want = qrot(qmul(qp, this.target[k]), this.spin[k]), a = j.c * 3, b = j.p * 3, c = j.k * (0.030 * t + 0.006) * h;
@@ -113,7 +115,8 @@ export class Ragdoll {
       if (this.floor && Y < 0) { dep = -Y; n = UP; }
       for (const g of cols) { const hit = distance(g, X, Y, Z); if (hit < 0 && -hit > dep) { dep = -hit; n = OUT.slice(); vs = g.belt && OUT[1] > 0.7 ? g.belt : null; stiff = g.soft || 1; mu = g.grip ?? this.friction; } }
       if (!n) continue;
-      const r = [wx, wy, wz], t = vcross(r, n), it = this.invI(s, t), w = this.im[s] + vdot(t, it), lam = dep / (w + soft / stiff); cl[c] = lam * ih2; this.load[s] += lam * ih2; this.touching++;
+      const r = [wx, wy, wz], t = vcross(r, n), it = this.invI(s, t), w = this.im[s] + vdot(t, it), lam = dep / (w + soft / (stiff * (1 + 6 * (dep / 0.02) ** 2)));      // flesh gives way a little, the bone under it does not
+      this.cn[c * 3] = n[0]; this.cn[c * 3 + 1] = n[1]; this.cn[c * 3 + 2] = n[2];  cl[c] = lam * ih2; this.load[s] += lam * ih2; this.touching++;
       for (let m = 0; m < 3; m++) x[o + m] += n[m] * lam * this.im[s]; this.turn(s, vmul(it, lam));
       // friction holds the contact point where it was, up to the Coulomb limit
       const A = pq[k], B = pq[k + 1], D = pq[k + 2], E = pq[k + 3], ux = 2 * (B * rz - D * ry), uy = 2 * (D * rx - A * rz), uz = 2 * (A * ry - B * rx), P = [px[o] + rx + E * ux + B * uz - D * uy, px[o + 1] + ry + E * uy + D * ux - A * uz, px[o + 2] + rz + E * uz + A * uy - B * ux];

@@ -27,7 +27,7 @@ export class Physiology {
     this.hrIntrinsic = 100 + (f ? 5 : 0); this.hb = f ? 0.134 : 0.15; this.lung = (f ? 0.84 : 1) * k ** 0.5;
     this.env = { ...ENVIRONMENT };
     // what the body is doing; the motion side sets these
-    this.met = 1.3; this.upright = 1; this.effort = 0; this.asleep = 0; this.holding = false; this.muscle = 0;
+    this.met = 1.3; this.upright = 1; this.effort = 0; this.asleep = 0; this.outT = 0; this.holding = false; this.muscle = 0;
     this.time = 0; this.phase = 0; this.beats = 0; this.sinceP = 0; this.prevRR = 0.85; this.rr = 0.85;
     const bv = (this.bloodVolume = (f ? 66 : 70) * b.mass);
     this.V = { lv: 110 * k, la: 45 * k, rv: 115 * k, ra: 45 * k, ao: 0, pa: 0, pv: 0, vc: 0 };
@@ -54,12 +54,14 @@ export class Physiology {
   // -------------------------------------------------------------- actions
   // amount: 0 a brush, 1 a firm pinch. Nerve signals reach the brain and answer through the heart, breath and pupils.
   feel(amount) { this.touch = min(1.5, this.touch + amount); this.adrenaline = min(1, this.adrenaline + 0.10 * amount); this.startleT = min(this.startleT, amount > 0.6 ? 0 : 9); }
-  startle(amount = 1) { this.startleT = 0; this.adrenaline = min(1, this.adrenaline + 0.45 * amount); this.arousal = 1; if (this.asleep) this.wake(); this.events.push('startle'); }
+  startle(amount = 1) { this.startleT = 0; this.adrenaline = min(1, this.adrenaline + 0.45 * amount); if (this.outT > 0) return; this.arousal = 1; if (this.asleep) this.wake(); this.events.push('startle'); }
   hold(on) { if (on && !this.holding) { this.holding = true; this.holdT = 0; this.holdAt = 2.1 * this.lung; this.inspired = 0; } else if (!on) this.holding = false; }
   eat(grams = 60) { this.stomach = min(this.stomach + grams, 160); }
   drink(litres = 0.4) { this.gutWater = min(this.gutWater + litres, 1.5); }
   sleep() { this.asleep = 1; }
-  wake() { this.asleep = 0; }
+  wake() { if (!(this.outT > 0)) this.asleep = 0; }
+  // A hard blow switches the waking brain off for a while. Heart and breath go on, run by the brainstem.
+  knock(seconds) { if (!(this.outT > 0)) this.events.push('out'); this.outT = max(this.outT, seconds); this.asleep = 1; this.arousal = min(this.arousal, 0.08); this.holding = false; }
 
   // ----------------------------------------------------------------- tick
   tick(dt) {
@@ -90,6 +92,7 @@ export class Physiology {
   }
 
   nerves(dt) {
+    if (this.outT > 0 && (this.outT -= dt) <= 0) { this.outT = 0; this.asleep = 0; this.events.push('back'); }
     const asleep = this.asleep, p = this.P.ao;
     this.command += ((asleep ? 0 : clamp(this.effort, 0, 1)) - this.command) * dt / 7;
     this.adrenaline = max(0, this.adrenaline - dt * this.adrenaline / 34); this.touch = max(0, this.touch - dt * this.touch / 0.7); this.startleT += dt;
@@ -204,7 +207,7 @@ export class Physiology {
     return {
       hr: r(b.hr), sbp: r(b.sbp), dbp: r(b.dbp), map: r(b.map), sv: r(b.sv), co: r(b.co, 1), ef: r(b.ef * 100), spo2: r(min(this.sats * 100, 99.4)), rr: r(this.holding ? 0 : this.rate), vt: r(this.vt, 2), ve: r(this.holding ? 0 : this.vt * this.rate, 1), etco2: r(this.etCO2), pao2: r(this.paO2), paco2: r(this.paCO2), svo2: r(this.svo2 * 100),
       core: r(this.core, 1), skin: r(this.skin, 1), sweat: r(this.sweat * this.area / 1000, 2), shiver: r(this.shiver), vo2: r(this.vo2, 2), rq: r(this.rq, 2), watts: r(this.watts), kcal: r(this.energyUsed, 1), lactate: r(this.lactate, 1), glucose: r(this.glucose, 1), insulin: r(this.insulin), water: r(this.water, 2), urine: r(this.urineRate, 1), bladder: r(this.bladder * 1000), liver: r(this.liver), muscleFuel: r(this.muscleFuel),
-      stress: r(this.S * 100), calm: r(this.N * 100), adrenaline: r(this.adrenaline * 100), pupil: r(this.pupil, 1), arousal: r(this.arousal, 2), fatigue: r(this.fatigue * 100), effort: r(this.effort * 100), hold: r(this.holding ? this.holdT : 0), asleep: this.asleep,
+      stress: r(this.S * 100), calm: r(this.N * 100), adrenaline: r(this.adrenaline * 100), pupil: r(this.pupil, 1), arousal: r(this.arousal, 2), fatigue: r(this.fatigue * 100), effort: r(this.effort * 100), hold: r(this.holding ? this.holdT : 0), asleep: this.asleep, out: r(this.outT, 1),
     };
   }
 }

@@ -35,6 +35,10 @@ static vec4 FM[MAXF + 16] A16;   // ln of the viscosity (Pa s), density relative
 static float PAINT[8][8];        // composition of what the emitters (0..3), fills (4) and spills (5) bring in
 static int paint = 4;
 static uint8_t FVE[MAXF + 16];   // 1 + the vessel whose wall is close by
+static uint8_t FIN[MAXF + 16];   // the vessel that a drop is in, + 1; 255 none, 0 not known yet
+static int into;                 // where drops that are let out now belong
+EXPORT(ptrFIN) void *ptrFIN(void) { return FIN; }
+EXPORT(waterInto) void waterInto(int k) { into = k; }
     // inner radius of a vessel over its height, 0 where it is closed
 static float PST[MAXPC][4];      // colour of the liquid that a piece has been in, 0 while it is dry
 
@@ -95,7 +99,7 @@ static int waterAdd(float x, float y, float z, float vx, float vy, float vz) {
   if (nF >= MAXF || nF >= (int)WP[WP_BUDGET]) return 0;
   int i = nF++;
   FP[i].x = x; FP[i].y = y; FP[i].z = z; FP[i].w = 0; FF[i] = 0; FQ[i] = FP[i];
-  FV[i].x = vx; FV[i].y = vy; FV[i].z = vz; FV[i].w = 0; FCI[i] = -1; FSP[i] = 0; FNN[i] = 0; FVE[i] = 0; for (int a = 0; a < 4; a++) { (&FK[i].x)[a] = PAINT[paint][a]; (&FM[i].x)[a] = PAINT[paint][4 + a]; } FID[i] = (uint8_t)(rnd() * 255.9f);
+  FV[i].x = vx; FV[i].y = vy; FV[i].z = vz; FV[i].w = 0; FCI[i] = -1; FSP[i] = 0; FNN[i] = 0; FVE[i] = 0; FIN[i] = (uint8_t)into; for (int a = 0; a < 4; a++) { (&FK[i].x)[a] = PAINT[paint][a]; (&FM[i].x)[a] = PAINT[paint][4 + a]; } FID[i] = (uint8_t)(rnd() * 255.9f);
   return 1;
 }
 
@@ -215,7 +219,8 @@ static void waterNeighbours(void) {
   for (int i = 0; i < n; i++) FCELL[i] = FSP[FORD[i]];
   for (int i = 0; i < n; i++) { FSP[i] = (uint8_t)FCELL[i]; FX[i] = FF[FORD[i]]; }
   for (int i = 0; i < n; i++) { FF[i] = FX[i]; FCELL[i] = FID[FORD[i]]; }
-  for (int i = 0; i < n; i++) FID[i] = (uint8_t)FCELL[i];
+  for (int i = 0; i < n; i++) { FID[i] = (uint8_t)FCELL[i]; FCELL[i] = FIN[FORD[i]] | FVE[FORD[i]] << 8; }
+  for (int i = 0; i < n; i++) { FIN[i] = (uint8_t)(FCELL[i] & 255); FVE[i] = (uint8_t)(FCELL[i] >> 8); }
   for (int i = 0; i < n; i++) { FX[i] = FP[i].x; FY[i] = FP[i].y; FZ[i] = FP[i].z; }
   for (int i = n; i < n + 4 && i < MAXF + 16; i++) FX[i] = FY[i] = FZ[i] = 1e4f;
   // four candidates at a time; a shuffle packs the hits, so there is not a single unpredictable branch
@@ -328,7 +333,7 @@ static void waterDensity(float h) {
     if (q > lim2) { q = lim / f_sqrt(q); X *= q; Y *= q; Z *= q; }
     FT[i].x = X; FT[i].y = Y; FT[i].z = Z; FT[i].w = 0;
     int k = FCI[i];
-    if (l > 0 && k >= 0 && k < MAXCOL && CO[k][20] > 0.5f) {       // floating things feel the pressure they displace
+    if (l > 0 && k >= 0 && k < MAXCOL && CO[k][20] > 0.5f && !(WP[WP_MIX] > 0.5f)) {       // floating things feel the pressure they displace
       vec3 n; float g, d = colliderDist(i, &n); planeFill(d, &g); g *= l * m;
       cImp[k][0] -= n.x * g; cImp[k][1] -= n.y * g; cImp[k][2] -= n.z * g;
     }
@@ -450,6 +455,22 @@ static void refreshWaterSolids(float skin) {
   }
 }
 
+// In a glass or a bowl a ball is as large as the liquid is deep, so its lift is worked out from the level around it.
+static void waterBalls(void) {
+  int mix = WP[WP_MIX] > 0.5f;
+  for (int k = 0; k < nCol; k++) {
+    float *L = BLQ[k], was = L[1]; const float *c = CO[k]; L[1] = 0; if (!mix || c[20] < 0.5f || c[25] < 0.5f) continue;
+    float R = c[1] + 1.8f * fD, top[8], u[3] = {0, 0, 0}, rho = 0, mu = 0; int n = 0, sect = 0; for (int a = 0; a < 8; a++) top[a] = -1e9f;
+    for (int i = 0; i < nF; i++) {
+      float x = FP[i].x - cPos[k][0], y = FP[i].y - cPos[k][1], z = FP[i].z - cPos[k][2]; if (x * x + y * y + z * z > R * R) continue;
+      int a = (x > 0) | (z > 0) << 1 | (f_abs(x) > f_abs(z)) << 2; if (FNN[i] >= 14 && y + 0.5f * fD > top[a]) top[a] = y + 0.5f * fD;
+      n++; u[0] += FV[i].x; u[1] += FV[i].y; u[2] += FV[i].z; rho += FM[i].y; mu += FM[i].x;
+    }
+    float lv = 0; for (int a = 0; a < 8; a++) if (top[a] > -1e8f) { sect++; lv += top[a]; } if (!n || !sect) continue;
+    float in = 1.0f / n, l = cPos[k][1] + lv / sect; L[2] = u[0] * in; L[3] = u[1] * in; L[4] = u[2] * in; L[5] = 1000 * rho * in; L[6] = f_exp(mu * in); L[1] = f_min(sect / 5.0f, 1); L[0] = was > 0 && f_abs(l - L[0]) < 0.05f ? L[0] + (l - L[0]) * 0.35f : l;
+  }
+}
+
 // Pieces of food close to the liquid, found through the hash grid, and what the liquid does around each of them.
 static void waterPieces(float dt) {
   float ih = 1.0f / FCELLSIZE, near = 1.8f * fD, mp = 1000.0f * fD * fD * fD; int mix = WP[WP_MIX] > 0.5f;
@@ -486,18 +507,25 @@ static void waterPieces(float dt) {
   }
 }
 
-// Which particles are close enough to a vessel to reach its wall before the next refresh.
+// Whether a point lies in the hollow of a vessel, below its rim.
+INLINE int inHollow(int id, vec3 l) { return l.y > VGM[id][4] && l.y < VGM[id][5] && l.x * l.x + l.z * l.z < hollow(id, l.y) * hollow(id, l.y); }
+
+// Which drops are close enough to a vessel to reach its wall before the next refresh, and which vessel each one is in.
 static void refreshVessels(float dt) {
-  for (int i = 0; i < nF; i++) FVE[i] = 0;
+  for (int i = 0; i < nF; i++) { FVE[i] = FIN[i] && FIN[i] < 255 ? 0 : FVE[i] ? 254 : 0; if (FIN[i] && FIN[i] < 255) { int k = FIN[i] - 1; if (k >= nCol || CO[k][0] != 6 || CO[k][25] < 0.5f) FIN[i] = 255; } }
   for (int k = 0; k < nCol; k++) {
-    const float *c = CO[k]; if (c[0] != 6 || c[25] < 0.5f) continue; float R = cRad[k] + 2 * fD; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]);
+    const float *c = CO[k]; if (c[0] != 6 || c[25] < 0.5f) continue; int id = (int)c[1]; float R = cRad[k] + 2 * fD, rim = VGM[id][5]; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]);
     for (int i = 0; i < nF; i++) {
-      vec3 r = v3(FP[i].x - cp.x, FP[i].y - cp.y, FP[i].z - cp.z), n; if (d3(r, r) > R * R) continue;
-      float d = vesselDist((int)c[1], qrotInv(cRot[k], r), &n), sp = f_sqrt(FV[i].x * FV[i].x + FV[i].y * FV[i].y + FV[i].z * FV[i].z), near = 2.0f * fRC + 0.5f * fD + 0.002f + (sp + 0.6f) * 1.4f * dt;
-      if (d > near) continue; if (!FVE[i] || d < fD) FVE[i] = (uint8_t)(k + 1);
+      vec3 r = v3(FP[i].x - cp.x, FP[i].y - cp.y, FP[i].z - cp.z), n, l; int in = FIN[i] == k + 1; if (!in && d3(r, r) > R * R) continue; l = qrotInv(cRot[k], r);
+      if (in && l.y >= rim && !underLid(k)) { FIN[i] = 255; in = 0; }      // over the rim and gone
+      else if (!in && inHollow(id, l) && (FIN[i] == 0 || FVE[i] == 0)) { FIN[i] = (uint8_t)(k + 1); in = 1; }      // it fell in through the opening, clear of the wall
+      float d = in ? wellDist(id, l, &n) : vesselDist(id, l, &n), sp = f_sqrt(FV[i].x * FV[i].x + FV[i].y * FV[i].y + FV[i].z * FV[i].z), near = 2.0f * fRC + 0.5f * fD + 0.002f + (sp + 0.6f) * 1.4f * dt;
+      if (in && underLid(k)) d = f_min(d, rim - l.y);
+      if (d > near) continue; if (in || !FVE[i] || FVE[i] == 254 || d < fD) if (!(FVE[i] && FIN[i] == FVE[i])) FVE[i] = (uint8_t)(k + 1);
       if (d < fH && !(FCI[i] >= 0)) { n = qrot(cRot[k], n); FCI[i] = k; FCP[i].x = n.x; FCP[i].y = n.y; FCP[i].z = n.z; FCP[i].w = d3(n, r) - d; }
     }
   }
+  for (int i = 0; i < nF; i++) { if (FVE[i] == 254) FVE[i] = 0; if (!FIN[i]) FIN[i] = 255; }
 }
 
 // Walls of glasses and bowls are only millimetres thick, so they are tested against the real shape in every substep.
@@ -507,27 +535,25 @@ INLINE void settleSpeed(int i, vec3 n, vec3 sv, float dt) {
   if (e > 0) { FQ[i].x += n.x * e; FQ[i].y += n.y * e; FQ[i].z += n.z * e; }
 }
 
-// Whether a point lies in the hollow of a vessel, below its rim.
-INLINE int inHollow(int id, vec3 l) { return l.y > VGM[id][4] && l.y < VGM[id][5] && l.x * l.x + l.z * l.z < hollow(id, l.y) * hollow(id, l.y); }
-
 static void vesselSolve(float dt) {
   float rc = fRC, grip = f_min(WP[WP_WALLGRIP], 1.0f);
   for (int i = 0; i < nF; i++) {
     if (!FVE[i]) continue; int k = FVE[i] - 1, id = (int)CO[k][1]; vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]), l = qrotInv(cRot[k], v3(FP[i].x - cp.x, FP[i].y - cp.y, FP[i].z - cp.z)), n;
-    float d = vesselDist(id, l, &n);
-    if (d >= rc) {
-      // clear of the wall, but on which side? A long shove can carry a drop right through it
-      vec3 mv = v3(FP[i].x - FQ[i].x, FP[i].y - FQ[i].y, FP[i].z - FQ[i].z); if (d3(mv, mv) < 2.5e-6f) continue;
-      vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)); int was = inHollow(id, l0); if (was == inHollow(id, l) || l.y > VGM[id][5] - rc || l0.y > VGM[id][5] - rc) continue;
-      l = l0; d = vesselDist(id, l, &n); if (d > rc) d = rc;
-    }
-    else if (d < 0.2f * rc) {      // deep: make sure that it leaves on the side it came from
-      vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)), n0; float d0 = vesselDist(id, l0, &n0); if (d3(n, n0) < (d < 0 && d0 > 0 ? 0.75f : 0.2f)) { l = l0; n = n0; d = d0; }
-    }
-    l = add3(l, mul3(n, rc - d));
-    if (d < 0) {      // where walls meet, one push may end inside the glass still: look again, and as a last resort go back to the hollow
-      vec3 m; float e = vesselDist(id, l, &m); if (e < 0.5f * rc && d3(m, n) > 0.2f) { l = add3(l, mul3(m, rc - e)); e = vesselDist(id, l, &m); }
-      if (e < 0.4f * rc) { float r = f_sqrt(l.x * l.x + l.z * l.z), y = f_max(l.y, VGM[id][4] + rc), in = hollow(id, y) - rc; if (in > 0 && y < VGM[id][5]) { l.y = y; if (r > in) { l.x *= in / r; l.z *= in / r; } } }
+    float d, rim = VGM[id][5]; int lid = underLid(k), in = FIN[i] == k + 1;
+    if (in && l.y >= rim && !lid) { FIN[i] = 255; in = 0; }
+    if (!in && l.y < rim && inHollow(id, l)) { vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)); if (l0.y > rim - 0.002f) { FIN[i] = (uint8_t)(k + 1); in = 1; } }
+    if (in) {      // the hollow holds it, whatever pushes; only over the rim is there a way out
+      if (lid && l.y > rim - rc) { l.y = rim - rc; float s = l.x * l.x + l.z * l.z, m = VGI[id][63] - rc; if (s > m * m) { s = m / f_sqrt(s); l.x *= s; l.z *= s; } d = 0; n = v3(0, -1, 0); if (wellDist(id, l, &n) >= rc) n = v3(0, -1, 0); }
+      else d = wellDist(id, l, &n);
+      if (d >= rc) continue;
+      for (int t = 0; t < 4; t++) { l = add3(l, mul3(n, rc - d)); vec3 m; float e = wellDist(id, l, &m); if (e >= 0.7f * rc || (t && l.y >= rim)) break; d = e; n = m; }
+    } else {
+      d = vesselDist(id, l, &n);
+      if (d >= rc) { if (!inHollow(id, l) || l.y > rim - rc) continue; d = -1; }      // a long shove took it right through the wall
+      if (d < 0.2f * rc) {      // deep: make sure that it leaves on the side it came from
+        vec3 l0 = qrotInv(cRot[k], v3(FQ[i].x - cp.x, FQ[i].y - cp.y, FQ[i].z - cp.z)), n0; float d0 = vesselDist(id, l0, &n0); if (d == -1 || d3(n, n0) < (d < 0 && d0 > 0 ? 0.75f : 0.2f)) { l = l0; n = n0; d = f_min(d0, rc); }
+      }
+      l = add3(l, mul3(n, rc - d));
     }
     vec3 w = qrot(cRot[k], l), nw = qrot(cRot[k], n), sv = x3(v3(cAng[k][0], cAng[k][1], cAng[k][2]), w);
     vec3 p = add3(cp, w), t = v3(p.x - FQ[i].x - (sv.x + cVel[k][0]) * dt, p.y - FQ[i].y - (sv.y + cVel[k][1]) * dt, p.z - FQ[i].z - (sv.z + cVel[k][2]) * dt); t = sub3(t, mul3(nw, d3(t, nw)));
@@ -556,7 +582,7 @@ static void waterSolids(float dt) {
         float g = grip * 0.25f + 0.01f;
         FP[i].x -= t.x * g; FP[i].y -= t.y * g; FP[i].z -= t.z * g;
         if (k >= MAXCOL) settleSpeed(i, n, v3(sv.x + cVel[k][0], sv.y + cVel[k][1], sv.z + cVel[k][2]), dt);
-        if (CO[k][20] > 0.5f && k < MAXCOL) for (int a = 0; a < 3; a++) cImp[k][a] += (a == 0 ? n.x * d + t.x * g : a == 1 ? n.y * d + t.y * g : n.z * d + t.z * g) * m;
+        if (CO[k][20] > 0.5f && k < MAXCOL && !(WP[WP_MIX] > 0.5f)) for (int a = 0; a < 3; a++) cImp[k][a] += (a == 0 ? n.x * d + t.x * g : a == 1 ? n.y * d + t.y * g : n.z * d + t.z * g) * m;
       }
     }
     float floorY = fl ? rc : -1e9f;
@@ -861,7 +887,7 @@ static void waterRefresh(float h, int every) {
   }
   waterNeighbours();
   refreshWaterSolids(fRC + 0.02f + 2.5f * dt);
-  if (nPc) waterPieces(dt);
+  waterBalls(); if (nPc) waterPieces(dt);
   refreshVessels(dt);
   refreshWaterCloth(dt);
 }

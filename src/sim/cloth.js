@@ -9,6 +9,10 @@ const PR = ['gravity', 'substeps', 'density', 'kWarp', 'kWeft', 'kShear', 'kBend
   'yield', 'lra', 'floor', 'floorFriction', 'compress', 'vmax', 'spacing', 'blowOn', 'blowX', 'blowY', 'blowZ', 'blowDX', 'blowDY',
   'blowDZ', 'blowSpeed', 'stretchDamp'];
 const PI_ = Object.fromEntries(PR.map((k, i) => [k, i]));
+// Mirrors the WP_* enum in water.c.
+const WP = ['spacing', 'viscosity', 'tension', 'waterWeight', 'seep', 'absorb', 'dryTime', 'clothDrag', 'pushX', 'pushZ', 'budget', 'floorLife', 'reach', 'pump', 'soak', 'foamRate', 'wallDrag'];
+const WI = Object.fromEntries(WP.map((k, i) => [k, i]));
+const EMITTERS = 4, POUR = 3;       // the last emitter belongs to the pour tool
 
 // Sheets sit side by side in material space so that rest distances never alias.
 export const SHEET_STRIDE = 8;
@@ -26,7 +30,16 @@ export const DEFAULTS = {
   windSpeed: 0, windDir: 0, windLift: 0, gust: 0.5, turb: 0, turbScale: 0.6, cd: 1.3, cf: 0.05, friction: 0.45, selfCollision: true,
   selfThick: 0.006, selfFric: 0.35, thick: 0.004, tear: false, tearLimit: 0.25, tearRate: 24, plastic: 0, yield: 0.5, lra: true,
   floor: true, floorFriction: 0.5, compress: 12, vmax: 14, stretchDamp: 0,
+  waterLevel: 1, viscosity: 1.2, tension: 45, waterWeight: 1, seep: 0, absorb: 3, dryTime: 30, clothDrag: 0.25, wallDrag: 0, soak: 1.2, foamRate: 6,
+  waves: 0, wavePeriod: 1.3, flow: 1, floorLife: 6,
 };
+
+// Four panes of glass around the water. The cloth meets them as ordinary boxes.
+function tankWalls({ min, max, wall = 0.01 }) {
+  const h = (max[1] - min[1]) / 2, y = min[1] + h, x = (min[0] + max[0]) / 2, z = (min[2] + max[2]) / 2, w = (max[0] - min[0]) / 2, d = (max[2] - min[2]) / 2, t = wall / 2;
+  const pane = (hx, hz, px, pz, face) => ({ type: 1, dims: [hx, h, hz, Math.min(t, 0.002)], pos: [px, y, pz], quat: [0, 0, 0, 1], mat: 'glass', face, friction: 0.3 });
+  return [pane(t, d + wall, min[0] - t, z, [-1, 0, 0]), pane(t, d + wall, max[0] + t, z, [1, 0, 0]), pane(w, t, x, min[2] - t, [0, 0, -1]), pane(w, t, x, max[2] + t, [0, 0, 1])];
+}
 
 export class ClothSim {
   static async create() {
@@ -50,6 +63,9 @@ export class ClothSim {
     this.CO = f(x.ptrCO(), MAXCOL * 32);
     this.GP = f(x.ptrGP(), GROUPS * 8); this.GR = f(x.ptrGR(), GROUPS * 8);
     this.SDF = f(x.ptrSDF(), x.getMaxSDF());
+    this.maxF = x.getMaxF();
+    this.FP = f(x.ptrFP(), this.maxF * 4); this.FV = f(x.ptrFV(), this.maxF * 4); this.FO = f(x.ptrFO(), this.maxF * 4);
+    this.WP = f(x.ptrWP(), 32); this.TK = f(x.ptrTK(), 8); this.EM = f(x.ptrEMT(), EMITTERS * 12); this.WT = f(x.ptrWT(), nv);
     this.maxV = nv; this.maxT = nt;
     this.p = { ...DEFAULTS };
     this.colliders = [];
@@ -79,10 +95,43 @@ export class ClothSim {
     w('self', p.selfCollision ? 1 : 0); w('lra', p.lra ? 1 : 0); w('floor', p.floor ? 1 : 0);
     w('tear', p.tear ? p.tearLimit : 0);
     w('spacing', this.spacing || 0.012);
+    for (const k of WP) if (k in p) this.WP[WI[k]] = p[k];
+  }
+
+  // ------------------------------------------------------------------ water
+  // Spacing follows the mesh resolution: the particle count grows like the number of cloth points.
+  loadWater(def, res, detail) {
+    const w = this.water = { d: 0.017, budget: 9000, ...def }, W = (k, v) => { this.WP[WI[k]] = v; };
+    w.d *= (128 / res) ** (2 / 3) / detail;
+    w.budget = Math.min(this.maxF, Math.round(w.budget * (def?.d ?? 0.017) ** 3 / w.d ** 3));
+    W('spacing', w.d); W('budget', w.budget); W('reach', w.reach || 1.9); W('pump', w.pump ? 1 : 0); W('pushX', 0); W('pushZ', 0);
+    this.TK.fill(0); this.EM.fill(0);
+    if (w.tank) { const { min, max, wall = 0.01 } = w.tank; this.TK.set([1, ...min, ...max, wall]); }
+    this.x.waterReset();
+    for (const { min, max, vel = [0, 0, 0], fixed } of w.fill || []) {
+      const top = fixed ? max[1] : Math.min(min[1] + (max[1] - min[1]) * this.p.waterLevel, w.tank ? w.tank.max[1] - w.d : 9);
+      this.x.waterFill(...min, max[0], top, max[2], ...vel);
+    }
+    this.runWater();
+  }
+  // Emitters switch on and off with the scene clock; waves rock the water sideways.
+  runWater() {
+    const w = this.water, t = this.time; if (!w) return;
+    (w.emitters || []).forEach((e, i) => {
+      const [a, b] = e.on || [0, 1e9], on = t >= a && t < b && this.p.flow > 0, s = e.speed * Math.max(this.p.flow, 0.05) ** 0.5;
+      this.EM.set([on ? 1 : 0, ...e.pos, ...e.dir, e.r * Math.max(this.p.flow, 0.05) ** 0.25, s], i * 12); this.EM[i * 12 + 10] = e.spread ?? 0.1;
+    });
+    const a = this.p.waves + (w.waves || 0), T = this.p.wavePeriod;
+    this.WP[WI.pushX] = a ? a * Math.sin((2 * Math.PI * t) / T) : 0; this.WP[WI.pushZ] = a ? a * 0.35 * Math.sin((2 * Math.PI * t) / (T * 1.37)) : 0;
+  }
+  pour(q) {
+    const o = POUR * 12;
+    this.EM[o] = q ? 1 : 0;
+    if (q) { this.EM.set([1, ...q.pos, ...q.dir, q.r, q.speed], o); this.EM[o + 10] = 0.12; }
   }
 
   // ------------------------------------------------------------------ scene
-  load(sceneId, res = 128) {
+  load(sceneId, res = 128, detail = 1) {
     const def = sceneById(sceneId), s = def.build();
     this.def = def; this.scene = s; this.time = 0; this.undoStack = [];
     this.x.grabEnd(); this.x.setMarks(0); this.blow(null);
@@ -91,7 +140,7 @@ export class ClothSim {
     // One spacing for every sheet keeps the solver conditioning uniform.
     let area = 0;
     for (const q of s.sheets) area += q.kind === 'disc' ? Math.PI * (q.r * q.r - (q.hole || 0) ** 2) : q.w * q.h;
-    this.spacing = Math.sqrt(area) / res;
+    this.spacing = Math.sqrt(area) / (res * (def.meshScale || 1));
     this.nv = 0; this.nt = 0;
     s.sheets.forEach((q, i) => (q.kind === 'disc' ? this.addDisc(q, i) : this.addRect(q, i)));
     this.Q.set(this.P.subarray(0, this.nv * 4));
@@ -101,11 +150,12 @@ export class ClothSim {
     for (let g = 0; g < GROUPS * 2; g++) this.GR[g * 4 + 3] = 1;
     for (const [g, t] of Object.entries(s.groups || {})) { this.group(+g, t.pos, t.quat); this.group(+g, t.pos, t.quat, true); }
 
-    this.setSceneColliders(s.colliders || []);
+    this.setSceneColliders([...(s.water?.tank ? tankWalls(s.water.tank) : []), ...(s.colliders || [])]);
     this.writeParams();
     this.x.setCounts(this.nv, this.nt);
     this.x.setTime(0);
     if (s.animate) { this.animate(0); this.settleKinematics(); }
+    this.loadWater(s.water, res, detail);
     this.x.rebuild();
     this.x.computeFrame();
     this.topo++;
@@ -195,7 +245,7 @@ export class ClothSim {
     C.set(c.pos, o + 5); C.set(c.quat, o + 8); C.set(c.pos, o + 12); C.set(c.quat, o + 15);
     C[o + 19] = c.friction ?? 1; C[o + 20] = c.mass ? 1 : 0; C[o + 21] = c.mass || 0;
     if (c.vel) C.set(c.vel, o + 22);
-    C[o + 25] = 1;
+    C[o + 25] = 1; C[o + 27] = c.mat === 'glass' ? 2 : c.base ? 1 : 0;
     c.slot = i;
     this.solid.push(c);
     return i;
@@ -228,7 +278,7 @@ export class ClothSim {
     this.scene.animate(t, {
       group: (g, p, q) => this.group(g, p, q),
       collider: (i, p, q) => {
-        const c = this.colliders[i];
+        const c = this.colliders[i + (this.scene.water?.tank ? 4 : 0)];
         c.pos = p; c.quat = q;
         if (c.slot !== undefined) { this.CO.set(p, c.slot * 32 + 5); this.CO.set(q, c.slot * 32 + 8); }
       },
@@ -243,7 +293,7 @@ export class ClothSim {
   // ------------------------------------------------------------------- step
   step(dt = 1 / 60) {
     this.time += dt;
-    this.animate(this.time);
+    this.animate(this.time); this.runWater();
     for (const s of this.shots) if (!s.done && this.time >= s.t) { s.done = true; this.throwBall(s.pos.slice(), s.vel.slice(), s.r, s.mass, s.mat); }
     const nv = this.x.getNV();
     const r = this.x.step(dt);
@@ -260,7 +310,7 @@ export class ClothSim {
     const n = this.nv * 4, m = this.x.getNMark();
     return {
       nv: this.nv, nt: this.nt, P: this.P.slice(0, n), V: this.V.slice(0, n), R: this.R.slice(0, n), PL: this.PL.slice(0, n),
-      FL: this.FL.slice(0, this.nv), TR: this.TR.slice(0, this.nt * 3), A: this.MKA.slice(0, m), B: this.MKB.slice(0, m),
+      FL: this.FL.slice(0, this.nv), WT: this.WT.slice(0, this.nv), TR: this.TR.slice(0, this.nt * 3), A: this.MKA.slice(0, m), B: this.MKB.slice(0, m),
     };
   }
 
@@ -270,7 +320,7 @@ export class ClothSim {
     const s = this.undoStack.pop();
     if (!s) return false;
     this.x.grabEnd();
-    this.P.set(s.P); this.Q.set(s.P); this.V.set(s.V); this.R.set(s.R); this.PL.set(s.PL); this.FL.set(s.FL); this.TR.set(s.TR);
+    this.P.set(s.P); this.Q.set(s.P); this.V.set(s.V); this.R.set(s.R); this.PL.set(s.PL); this.FL.set(s.FL); this.WT.set(s.WT); this.TR.set(s.TR);
     this.MKA.set(s.A); this.MKB.set(s.B); this.x.setMarks(s.A.length);
     this.x.setCounts(s.nv, s.nt);
     this.x.rebuild();
@@ -299,7 +349,7 @@ export class ClothSim {
     for (let i = 0; i < this.nv; i++) {
       const j = map[i]; if (j < 0 || j === i) continue;
       for (const A of [this.P, this.Q, this.V, R, this.PL]) A.copyWithin(j * 4, i * 4, i * 4 + 4);
-      this.FL[j] = this.FL[i];
+      this.FL[j] = this.FL[i]; this.WT[j] = this.WT[i];
     }
     for (let t = 0; t < this.nt * 3; t += 3) if (map[TR[t]] >= 0) { for (let k = 0; k < 3; k++) TR[m + k] = map[TR[t + k]]; m += 3; }
     let q = 0; const marks = this.x.getNMark();
@@ -320,6 +370,6 @@ export class ClothSim {
 
   stats() {
     const x = this.x;
-    return { nv: this.nv, nt: this.nt, pieces: x.getNComp(), pairs: x.getNPair(), contacts: x.getContacts(), strain: x.getStrain(), energy: x.getEnergy(), torn: x.getTorn(), time: this.time };
+    return { nv: this.nv, nt: this.nt, pieces: x.getNComp(), pairs: x.getNPair(), contacts: x.getContacts(), strain: x.getStrain(), energy: x.getEnergy(), torn: x.getTorn(), time: this.time, water: x.getNF() };
   }
 }

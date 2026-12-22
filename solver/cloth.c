@@ -60,7 +60,7 @@ static vec4 P[MAXV + 16] A16;   // position, w = inverse mass
 static vec4 Q[MAXV + 16] A16;   // previous position
 static vec4 V[MAXV + 16] A16;   // velocity, w unused
 static vec4 N[MAXV + 16] A16;   // unit normal
-static vec4 TG[MAXV + 16] A16;  // unit warp tangent, w = tension (render)
+static vec4 TG[MAXV + 16] A16;  // unit warp tangent, w = wetness (render)
 static vec4 OP[MAXV + 16] A16;  // render position, w = warp strain
 static vec4 RN[MAXV + 16] A16;  // render normal, w = weft strain
 static vec4 SM[MAXV + 16] A16;  // scratch
@@ -69,6 +69,8 @@ static vec4 CP[MAXV + 16] A16;  // cached contact plane (normal, offset)
 static int32_t CI[MAXV + 16];   // collider that owns the cached plane, -1 = none
 static vec4 RS[MAXV + 16] A16;  // material coords u, v (metres), sheet id, flags as float
 static vec4 PL[MAXV + 16] A16;  // pin local position, w = pin group
+static float WT[MAXV + 16];     // wetness (water.c)
+static float WA[MAXV + 16], GS[MAXV + 16];
 static float MA[MAXV + 16];     // vertex area
 static uint8_t FL[MAXV + 16];   // flags
 #define F_PIN 1
@@ -160,7 +162,7 @@ static float G_ROT[MAXGROUP * 2][4]; // group quaternion, previous & current
 
 // Collider block: 32 floats each.
 //  0 type | 1..4 dims | 5..7 pos | 8..11 quat | 12..14 prev pos | 15..18 prev quat
-// 19 friction | 20 dynamic | 21 mass | 22..24 vel | 25 enabled | 26 rolling speed
+// 19 friction | 20 dynamic | 21 mass | 22..24 vel | 25 enabled | 26 rolling speed | 27 tank part: 1 base, 2 glass
 static float CO[MAXCOL][32];
 static int nCol;
 static float SDF[MAXSDF];
@@ -652,7 +654,7 @@ EXPORT(computeFrame) void computeFrame(void) {
     T = vsub(T, vmul(n, vsplat(dot3(T, n))));
     l = f_sqrt(dot3(T, T));
     T = l > 1e-12f ? vmul(T, vsplat(1.0f / l)) : wasm_f32x4_make(1, 0, 0, 0);
-    vs(TG + i, wasm_f32x4_replace_lane(T, 3, f_max(su, sv)));
+    vs(TG + i, wasm_f32x4_replace_lane(T, 3, WT[i]));
     vs(OP + i, wasm_f32x4_replace_lane(p, 3, su));
     vs(RN + i, wasm_f32x4_replace_lane(n, 3, sv));
     if (P[i].w > 0) en += 0.5f / P[i].w * dot3(vl(V + i), vl(V + i));
@@ -928,7 +930,8 @@ static void buildPairs(float thick, float margin) {
       uint32_t k0 = cellKey(cx, cy + dy, cz + dz);
       int lo = HS[k0], hi = k0 + 2 <= HASHN ? HS[k0 + 2] : HS[HASHN];
       if (lo <= s) lo = s + 1;
-      for (int q = lo; q < hi; q++) {
+      // a row that runs past the last bucket goes on at the first
+      for (int wrap = k0 + 2 > HASHN; wrap >= 0; wrap--, lo = s + 1, hi = HS[1]) for (int q = lo; q < hi; q++) {
         v128_t d = vsub(ps, vl(SP + q));
         float l2 = dot3(d, d);
         if (l2 > r2) continue;
@@ -1191,6 +1194,8 @@ static void stepBalls(float dt) {
   }
 }
 
+#include "water.c"
+
 // ------------------------------------------------------------------- grab --
 
 EXPORT(grabBegin) int grabBegin(float x, float y, float z, float r) {
@@ -1260,7 +1265,7 @@ static int lerpVertex(int a, int b, float t, int boundary) {
   FL[m] = 0;
   if ((FL[a] & F_PIN) && (FL[b] & F_PIN) && PL[a].w == PL[b].w) { FL[m] |= F_PIN; PL[m].w = PL[a].w; }
   if (boundary && (FL[a] & F_BORDER) && (FL[b] & F_BORDER)) FL[m] |= F_BORDER;
-  CI[m] = -1; MA[m] = 0;
+  CI[m] = -1; MA[m] = 0; WT[m] = WT[a] + (WT[b] - WT[a]) * t; WA[m] = 0; GS[m] = 1;
   return m;
 }
 static int32_t SRC[MAXV + 16];   // which vertex a duplicate came from
@@ -1269,7 +1274,7 @@ static int copyVertex(int a) {
   if (m < 0) return -1;
   SRC[m] = a;
   P[m] = P[a]; Q[m] = Q[a]; V[m] = V[a]; N[m] = N[a]; TG[m] = TG[a]; WD[m] = WD[a];
-  RS[m] = RS[a]; PL[m] = PL[a]; FL[m] = FL[a]; CI[m] = CI[a]; CP[m] = CP[a]; MA[m] = MA[a];
+  RS[m] = RS[a]; PL[m] = PL[a]; FL[m] = FL[a]; CI[m] = CI[a]; CP[m] = CP[a]; MA[m] = MA[a]; WT[m] = WT[a]; WA[m] = WA[a] * 0.5f; GS[m] = 1;
   return m;
 }
 
@@ -1595,8 +1600,8 @@ static void integrate(float dt) {
   for (int i = 0; i < nV; i++) {
     v128_t p = vl(P + i);
     if (P[i].w == 0) { vs(Q + i, p); continue; }
-    v128_t v = vadd(vmul(vl(V + i), vk), vg);
-    if (aero) {
+    v128_t v = vadd(vmul(vl(V + i), vk), vmul(vg, vsplat(GS[i])));
+    if (aero && GS[i] > 0.3f) {     // not under water
       v128_t r = vsub(vl(WD + i), v);
       v128_t n = vl(N + i);
       float s = f_sqrt(dot3(r, r)), vn = dot3(r, n);
@@ -1674,15 +1679,20 @@ EXPORT(step) int step(float dt) {
     for (int a = 0; a < 4; a++) cRot[k][a] = CO[k][15 + a];
     if (CO[k][20] > 0.5f) for (int a = 0; a < 3; a++) cVel[k][a] = CO[k][22 + a];
   }
+  int wet = WP[WP_SPACING] > 0, wEvery = sub <= 4 ? 2 : sub <= 6 ? 3 : 4;
+  for (int e = 0, on = nF; e < MAXEMIT; e++) { if (EMT[e][0] > 0.5f) on = 1; if (e == MAXEMIT - 1 && !on && !wetCloth) wet = 0; }
   updatePlastic();
   computeWind();
+  if (wet) wick(dt);
   for (int s = 0; s < sub; s++) {
     if (s % nEvery == 0) computeNormals();
     integrate(h);
+    if (wet) waterPredict(h);
     applyKinematics((float)(s + 1) / sub);
     colliderPose((float)s / sub, (float)(s + 1) / sub, h);
     stepBalls(h);
     solveStretch(h, s & 1);
+    if (wetCloth & 2) for (int k = 0; k < 4; k++) solveStretch(h, (s ^ k ^ 1) & 1);      // water is heavy: carry the load without rubbery stretch
     if (s % bEvery == 0) solveBend(h, (s / bEvery) & 1, bEvery);
     if (hasLRA) solveLRA();
     if (self) {
@@ -1690,7 +1700,14 @@ EXPORT(step) int step(float dt) {
       solvePairs();
     }
     if ((s & 1) == 0) refreshContacts(thick + 0.03f);
+    if (wet) {
+      if (s % wEvery == 0) waterRefresh(h, wEvery);
+      waterDensity(h);
+      solveWaterCloth();
+      waterSolids(h);
+    }
     solveContacts(h);
+    if (wet) { waterVelocities(h); if (s % wEvery == wEvery - 1 || s == sub - 1) waterViscosity(h * wEvery); }
     v128_t ih = vsplat(1.0f / h);
     for (int i = 0; i < nV; i++) {
       v128_t v = vmul(vsub(vl(P + i), vl(Q + i)), ih);

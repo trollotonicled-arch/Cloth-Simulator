@@ -2,8 +2,8 @@
 import { ClothSim, SHEET_STRIDE } from './cloth.js';
 
 export function createHost(post) {
-  let sim = null, ready = null, sentTopo = -1, pinsDirty = true, seq = 0, hits = 0;
-  const pool = [];
+  let sim = null, ready = null, sentTopo = -1, pinsDirty = true, wasWet = true, seq = 0, hits = 0;
+  const pool = [], waterPool = [];
 
   const topology = () => {
     const { nv, nt } = sim, nb = sim.x.getNBE();
@@ -27,19 +27,29 @@ export function createHost(post) {
     if (sentTopo !== sim.topo) { sentTopo = sim.topo; msg.topo = topology(); transfer.push(msg.topo.tri.buffer, msg.topo.edges.buffer, msg.topo.uv.buffer); pinsDirty = true; }
     if (pinsDirty) { pinsDirty = false; const p = []; for (let i = 0; i < sim.nv; i++) if (sim.FL[i] & 1) p.push(i); msg.pins = p; }
     if (sim.collidersDirty) { sim.collidersDirty = false; msg.solids = describe(); }
+    const nf = sim.x.getNF() ? sim.x.waterFrame() : 0;
+    if (nf || wasWet) {
+      let w = waterPool.pop();
+      if (!w || w.byteLength < nf * 16) w = new ArrayBuffer(Math.ceil(nf * 1.2 + 256) * 16);
+      const a = new Float32Array(w), F = sim.FO, lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+      a.set(F.subarray(0, nf * 4));
+      for (let i = 0; i < nf * 4; i += 4) for (let k = 0; k < 3; k++) { const v = a[i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+      msg.water = { buf: w, n: nf, d: sim.water.d, tank: sim.water.tank, box: [...lo, ...hi] }; transfer.push(w);
+      wasWet = nf > 0;
+    }
     const tr = new Float32Array(sim.colliders.length * 7);
     sim.colliders.forEach((c, i) => { tr.set(c.pos, i * 7); tr.set(c.quat, i * 7 + 3); });
     msg.tr = tr;
     msg.undo = sim.undoStack.length;
     post(msg, transfer);
   };
-  const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball }) => ({ type, dims, pos, quat, mat, sdf, scale, ball }));
+  const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball, face }) => ({ type, dims, pos, quat, mat, sdf, scale, ball, face }));
 
   const commands = {
     params: (m) => sim.setParams(m.params),
     load(m) {
       if (m.params) sim.setParams(m.params);
-      sim.load(m.scene, m.res); sentTopo = -1; sim.collidersDirty = true;
+      sim.load(m.scene, m.res, m.detail || 1); sentTopo = -1; sim.collidersDirty = true; wasWet = true;
       // give the scene a head start, so that it opens mid-motion
       const t = performance.now(), warm = m.warm || 0;
       for (let i = 0; i < warm; i++) sim.step(1 / 60);
@@ -49,6 +59,7 @@ export function createHost(post) {
     },
     tick(m) {
       if (m.buf) pool.push(m.buf);
+      if (m.wbuf) waterPool.push(m.wbuf);
       const t = performance.now();
       for (let i = 0; i < m.steps; i++) sim.step(m.dt);
       if (m.steps || m.force) { sim.x.computeFrame(); frame(performance.now() - t, m.steps); }
@@ -58,10 +69,11 @@ export function createHost(post) {
     cut: (m) => { const n = sim.cutSegment(m.eye, m.a, m.b); hits += n; if (n) post({ type: 'cut', n }); },
     cutEnd: () => { if (hits) sim.sweepCrumbs(); else sim.undoStack.pop(); },      // a stroke that missed leaves nothing to undo
     cutPath: (m) => { sim.cutBegin(); let n = 0; for (let i = 1; i < m.dirs.length; i++) n += sim.cutSegment(m.eye, m.dirs[i - 1], m.dirs[i]); if (n) sim.sweepCrumbs(); else sim.undoStack.pop(); post({ type: 'cut', n }); },
-    undo: () => sim.undo(),
+    undo: () => sim.undo(), drain: () => { sim.x.waterClear(); wasWet = true; },
     grab: (m) => sim.grabBegin(m.p, m.r), drag: (m) => sim.grabMove(m.p), drop: () => sim.grabEnd(),
     pin: (m) => { sim.pin(m.p, m.r, m.mode); pinsDirty = true; }, unpinAll: () => { sim.unpinAll(); pinsDirty = true; },
     blow: (m) => sim.blow(m.on ? m : null),
+    pour: (m) => sim.pour(m.on ? m : null),
     ball: (m) => sim.throwBall(m.pos, m.vel, m.r, m.mass, m.mat),
   };
 

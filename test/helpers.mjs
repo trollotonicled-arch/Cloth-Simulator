@@ -1,6 +1,8 @@
 // Shared helpers for the solver tests.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { ClothSim } from '../src/sim/cloth.js';
+import { BodyData } from '../src/body/data.js';
 
 export const area = (s) => {
   let a = 0;
@@ -59,3 +61,14 @@ export function stroke(s, pts, eye = [0, 1, 3]) {
 export const line = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => [a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n]);
 export const circle = (c, r, n, turns = 1.02) => Array.from({ length: n + 1 }, (_, i) => { const a = (i / n) * Math.PI * 2 * turns; return [c[0] + Math.cos(a) * r, c[1] + Math.sin(a) * r]; });
 
+
+// The people of the body scenes, prepared once per test file.
+let people = null;
+export async function bodyData() { if (!people) { const d = await BodyData.open(new Uint8Array(readFileSync(new URL('../assets/body.bin', import.meta.url)))); people = { m: d.forSolver('m'), f: d.forSolver('f') }; } return people; }
+// Loads a scene with its own wind, settings and person, as the app does.
+export async function openScene(def, res = 48, body = {}) {
+  const s = await ClothSim.create();
+  if (def.person) { const v = def.set || {}; s.people = await bodyData(); s.setBody({ sex: v.bodySex || 'm', activity: def.person.activity, pace: v.bodyPace ?? 9, airTemp: v.airTemp ?? 25, frozen: (v.section || 'none') !== 'none', ...body }); }
+  s.setParams({ windSpeed: def.wind?.speed || 0, windDir: def.wind?.dir || 0, gust: def.wind?.gust || 0, turb: def.wind?.turb || 0, ...def.params });
+  s.load(def.id, res); return s;
+}

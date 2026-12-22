@@ -124,7 +124,10 @@ export class Human {
 
   // Fingers of the visitor: pushes and skin folds act on the segment below as well.
   hands(dt) {
-    const { doll, skin } = this, pr = this.press; if (pr) { pr.t += dt; const ramp = Math.min(1, pr.t / 0.12), p = doll.point(pr.s, pr.r), j = pr.force * ramp * dt; doll.impulse(pr.s, p, vmul(pr.dir, Math.min(j, 6))); const dent = Math.min(0.85 * pr.flesh + 0.002, (pr.force * ramp) / 9000 + 0.004 * ramp); skin.sphere = { c: vadd(p, vmul(pr.dir, dent - pr.size)), r: pr.size }; } else skin.sphere = null;
+    const { doll, skin } = this, pr = this.press, mass = this.phys.body.mass;
+    // a step or two makes up for a light push; one stronger than a third of the body weight overcomes the balance
+    this.shove = Math.max(0, (this.shove || 0) + ((pr ? pr.force * Math.min(1, pr.t / 0.12) : 0) - 2.9 * mass * this.p.tone) * dt); if (this.shove > 0.45 * mass) { this.shove = 0; if (this.state === 'up' && this.motion.activity !== 'lie') this.fall(); }
+    if (pr) { pr.t += dt; const ramp = Math.min(1, pr.t / 0.12), p = doll.point(pr.s, pr.r), j = pr.force * ramp * dt; doll.impulse(pr.s, p, vmul(pr.dir, Math.min(j, 6))); const dent = Math.min(0.85 * pr.flesh + 0.002, (pr.force * ramp) / 9000 + 0.004 * ramp); skin.sphere = { c: vadd(p, vmul(pr.dir, dent - pr.size)), r: pr.size }; } else skin.sphere = null;
     const f = this.fold; if (f) { const now = doll.point(f.p.seg, f.local), v = vsub(f.to, now), l = vlen(v), give = Math.min(l, f.p.max); f.p.drag = l > 1e-6 ? vmul(v, give / l) : [0, 0, 0]; if (l > f.p.max + 0.004) doll.grips.set('fold', { s: f.p.seg, r: f.local, to: vsub(f.to, vmul(v, f.p.max / l)), k: 900, max: 160 }); else doll.grips.delete('fold'); this.wince = Math.max(this.wince, 0.25 + 0.5 * give / f.p.max); this.phys.touch = Math.max(this.phys.touch, 0.5); }
   }
 

@@ -99,8 +99,8 @@ export class Physiology {
     const set = 82 + 15 * this.command - 9 * asleep + 7 * this.adrenaline, err = (set - this.baro) / 40;
     const hyp = 0.5 * ramp(this.sats, 0.93, 0.76), warm = 0.11 * max(0, this.core - 37), slack = 0.10 * clamp(-this.plasma / 400, 0, 1);
     const breathGate = 0.10 * sin(PI * clamp(this.lungV / (this.vt + 0.05), 0, 1)) * (1 - this.command);
-    const s = clamp(0.13 + 0.82 * pow(this.command, 1.15) + err * 0.9 + hyp * 0.45 + warm + slack + 0.42 * this.adrenaline - 0.06 * asleep, 0, 1);
-    const n = clamp(0.72 - 1.35 * this.command - err * 0.85 - hyp * 0.4 - warm - 0.55 * this.adrenaline + 0.13 * asleep - breathGate - 0.5 * exp(-this.startleT / 4) + (this.holding ? 0.12 : 0), 0, 1);
+    const s = clamp(0.13 + 0.82 * pow(this.command, 1.15) + err * 0.9 + hyp * 0.75 + warm + slack + 0.42 * this.adrenaline - 0.06 * asleep, 0, 1);
+    const n = clamp(0.72 - 1.35 * this.command - err * 0.85 - hyp * 1.0 - warm - 0.55 * this.adrenaline + 0.13 * asleep - breathGate - 0.5 * exp(-this.startleT / 4) + (this.holding ? 0.12 : 0), 0, 1);
     this.S += (s - this.S) * dt / (s > this.S ? 4 : 9); this.N += (n - this.N) * dt / 0.7;
     this.hr = clamp(this.hrIntrinsic + 95 * this.S - 58 * this.N, 38, 200);
     // pupils: light closes them, alertness opens them
@@ -136,7 +136,7 @@ export class Physiology {
 
   breathe(dt) {
     // chemical drive: carbon dioxide mostly, oxygen once it runs low, and a head start from the moving muscles
-    const ff = 863 * this.vco2 / 40, low = 1 + 0.9 * ramp(this.paO2, 74, 40) * clamp((this.paCO2 - 24) / 10, 0, 1.2), acid = max(0, this.lactate - 4) * 0.045, drive = max(1.2, (ff * (1 + acid) + 2.1 * (this.paCO2 - 40 + 5 * (low - 1))) * low + 14 * this.adrenaline * (this.startleT < 14 ? 1 : 0.35)) * (this.asleep ? 0.94 : 1);
+    const ff = 863 * this.vco2 / 40, low = 1 + 1.15 * ramp(this.paO2, 74, 40) * clamp((this.paCO2 - 24) / 10, 0, 1.2), acid = max(0, this.lactate - 4) * 0.045, drive = max(1.2, (ff * (1 + acid) + 2.1 * (this.paCO2 - 40 + 7 * (low - 1))) * low + 14 * this.adrenaline * (this.startleT < 14 ? 1 : 0.35)) * (this.asleep ? 0.94 : 1);
     this.ventilation += (min(drive, this.holding ? ff * 1.9 : 1e3) - this.ventilation) * dt / 9;                 // alveolar, l/min
     const VD = 0.14 * this.lung, L = this.lung;
     if (this.holding) {

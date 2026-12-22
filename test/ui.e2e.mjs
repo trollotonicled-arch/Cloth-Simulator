@@ -1,5 +1,5 @@
 // End-to-end checks of the real page with real pointer input. Needs Playwright with Chromium.
-// node test/ui.e2e.mjs [desktop|water|seal|tank|presets|photo|phone|single] [--shots dir]
+// node test/ui.e2e.mjs [desktop|water|seal|tank|presets|photo|phone|body|layers|single] [--shots dir]
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 const root = join(dirname(fileURLToPath(import.meta.url)), '..'), args = process.argv.slice(2), at = args.indexOf('--shots'), shots = at >= 0 ? args.splice(at, 2)[1] : null;
-const types = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.webp': 'image/webp' };
+const types = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.webp': 'image/webp', '.bin': 'application/octet-stream' };
 const srv = createServer((q, r) => { const p = new URL(q.url, 'http://x').pathname; try { const d = readFileSync(join(root, p === '/' ? 'index.html' : p)); r.writeHead(200, { 'content-type': types[extname(p)] || 'text/html' }); r.end(d); } catch { r.writeHead(p === '/favicon.ico' ? 204 : 404); r.end(); } }).listen(0);
 await new Promise((r) => srv.once('listening', r));
 const url = `http://localhost:${srv.address().port}/`;
@@ -122,9 +122,28 @@ const suites = {
     void n0; await t('touchStart', 120, 330); for (let i = 1; i <= 16; i++) await t('touchMove', 120 + i * 11, 330 + i); await t('touchEnd'); await until(async () => !(await p.locator('#transport [aria-label="Undo"]').isDisabled()), 'touch cut'); await p.waitForTimeout(800); await shot(p, 'phone-cut');
     await p.click('#transport [aria-label="Settings"]'); await p.click('#tab-fabric'); await p.waitForTimeout(500); await shot(p, 'phone-panel'); clean(p);
   },
+  async body() {
+    const p = await open({ viewport: { width: 1200, height: 700 } }), vital = async (n) => (await p.locator(`.vital[data-short="${n}"] b`).textContent()).trim(), page = p.locator('#page-body');
+    await scene(p, 'Living person'); assert.ok(await p.isVisible('#monitor')); await until(async () => +(await vital('Heart')) > 50, 'the pulse is shown'); assert.match(await vital('Pressure'), /^\d{2,3}\/\d{2,3}$/); assert.equal(await p.locator('[data-tool="knife"]:visible').count(), 0, 'no scissors without cloth');
+    // hold a limb, push, pinch
+    for (const k of ['g', 'j', 'k']) { await p.keyboard.press(k); await p.mouse.move(430, 290); await p.mouse.down(); await p.mouse.move(450, 280, { steps: 4 }); await p.waitForTimeout(700); await p.mouse.up(); } await shot(p, 'body-touch');
+    // a name for the part under the pointer
+    await p.keyboard.press('l'); await p.mouse.click(430, 290); await until(() => p.isVisible('#part'), 'the part is named'); assert.ok((await p.textContent('#part')).length > 20);
+    // the Body tab: a fright, a meal, a held breath, another climate
+    await p.click('#tab-body'); await page.getByRole('button', { name: 'Startle' }).click(); await until(async () => +(await vital('Heart')) > 82, 'a fright speeds the heart', 40000); await page.getByRole('button', { name: 'Hold breath' }).click(); await until(async () => (await page.getByRole('button', { name: /breath/i }).textContent()) !== 'Hold breath', 'the button shows the held breath');
+    await page.locator('.chip', { hasText: 'High mountain' }).first().click(); await p.waitForTimeout(400); await p.click('#monitor >> text=All values'); assert.ok(await p.isVisible('#monitor >> text=Blood pumped')); await shot(p, 'body-tab');
+    // settings live through a reload, and other scenes hide the person again
+    await p.waitForTimeout(700); await p.reload(); await p.waitForSelector('#loading.done', { state: 'attached', timeout: 45000 }); assert.ok((await p.textContent('#subtitle')).startsWith('Living person')); await scene(p, 'Cutting frame'); assert.ok(!(await p.isVisible('#monitor'))); assert.ok((await points(p)) > 100); clean(p);
+  },
+  async layers() {
+    const p = await open({ viewport: { width: 1200, height: 700 } }), peel = async () => p.evaluate(() => JSON.parse(localStorage.getItem('cloth-simulator:state')).peel);
+    await scene(p, 'Anatomy explorer'); await until(async () => (await peel()) === 1, 'the muscles show'); await p.keyboard.press('o'); await until(async () => (await peel()) === 2, 'O goes to the next layer'); await shot(p, 'layers');
+    await scene(p, 'Body scan'); await p.waitForTimeout(800); let n = ''; for (let y = 276; y > 220 && !/Heart/.test(n); y -= 9) { await p.mouse.click(430, y); await until(() => p.isVisible('#part'), 'a part of the slice is named'); await p.waitForTimeout(250); n = await p.textContent('#part'); } assert.match(n, /Heart/, 'the blood in the heart counts as the heart'); const cut = p.locator('#toolopts').getByLabel('Slice position', { exact: true }); assert.ok(await cut.isVisible()); await cut.fill('350'); await p.waitForTimeout(600); assert.ok(!(await p.isVisible('#part')), 'the label goes with the old slice'); assert.ok(n.length > 10); await shot(p, 'slice');
+    await scene(p, 'X-ray run'); await p.waitForTimeout(600); await shot(p, 'xray'); await scene(p, 'Asleep under a blanket'); await until(async () => (await p.textContent('.vital[data-short="Brain"] b')) === 'asleep', 'asleep'); assert.ok((await points(p)) > 1000); clean(p);
+  },
   async single() {      // the one-file build, opened straight from disk
     const p = await open({}, `file://${join(root, 'dist/cloth-simulator.html')}`); await scene(p, 'Cutting frame'); const n0 = await points(p);
-    await p.keyboard.press('x'); await drag(p, [[180, 300], [480, 310]]); await until(async () => (await points(p)) > n0, 'cut in the single file'); assert.ok(await p.evaluate(() => getComputedStyle(document.querySelector('.thumb')).backgroundImage.startsWith('url("data:'))); clean(p);
+    await p.keyboard.press('x'); await drag(p, [[180, 300], [480, 310]]); await until(async () => (await points(p)) > n0, 'cut in the single file'); assert.ok(await p.evaluate(() => getComputedStyle(document.querySelector('.thumb')).backgroundImage.startsWith('url("data:'))); await scene(p, 'Living person'); assert.ok(await p.isVisible('#monitor'), 'the body model is inside the file'); clean(p);
   },
 };
 let failed = 0;

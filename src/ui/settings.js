@@ -325,3 +325,8 @@ export const TOOLS = [
   { id: 'inspect', key: 'L', name: 'Inspect', body: true, hint: 'Click a structure to see what it is. Drag to look around.', items: [sl('peel', 'Layers', 0, 4, { dp: 1, tip: '0 skin, 1 muscles, 2 vessels, 3 organs, 4 bones', when: (s) => s.section === 'none' }), CUT] },
   { id: 'ball', key: 'T', name: 'Throw ball', hint: 'Click to throw a ball at that spot.', items: [sl('ballSize', 'Size', 0.03, 0.22, { log: true, unit: 'cm', scale: 200, dp: 0 }), sl('ballMass', 'Weight', 0.05, 30, { log: true, unit: 'kg', dp: 1 }), sl('ballSpeed', 'Speed', 1, 14, { unit: 'm/s', dp: 0 })] },
 ];
+
+// What the person in the scene needs to know: how to live, and how to look.
+export const LIGHT_LEVEL = { night: 0.12, void: 0.2, window: 0.5, gallery: 0.55, studio: 0.6, sunset: 0.75, overcast: 0.95, day: 1.1 };
+export const bodyParams = () => ({ sex: S.bodySex, activity: S.activity, pace: S.bodyPace, tone: S.tone, soft: S.softness, airTemp: S.airTemp, humidity: S.humidity, altitude: S.altitude, bodyClock: S.bodyClock, follow: S.followEyes, frozen: S.section !== 'none', light: (LIGHT_LEVEL[S.env] ?? 0.6) * S.ambient });
+export const bodyLook = () => ({ tone: S.skinTone, hair: S.hairColor, iris: S.eyeColor, cloth: S.wearColor, peel: S.peel, xray: +S.xray, gain: S.xrayGain, section: S.section, cut: S.cut, classes: [S.showBones, S.showOrgans, S.showMuscles, S.showVessels, S.showOrgans].map(Number) });

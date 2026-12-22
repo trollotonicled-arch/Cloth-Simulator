@@ -3,7 +3,7 @@ import { Renderer } from './render/renderer.js';
 import { createHost } from './sim/host.js';
 import { sceneById } from './sim/scenes.js';
 import { fabricById } from './fabrics.js';
-import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, LIQUID_KEYS, BODY_KEYS, BODY_LOOK_KEYS, LIQUIDS, TOOLS, touch, hasPerson, sceneTools, applyClimate, applyScene, pickFabric, applyFabric, applyEnv, applyCondition, applyLiquid, randomise, buildLook, params, restore, saveState, loadState, encode, decode } from './ui/settings.js';
+import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, LIQUID_KEYS, BODY_KEYS, BODY_LOOK_KEYS, LIQUIDS, TOOLS, touch, hasPerson, sceneTools, applyClimate, applyScene, pickFabric, applyFabric, applyEnv, applyCondition, applyLiquid, randomise, buildLook, params, restore, saveState, loadState, encode, decode, bodyParams, bodyLook } from './ui/settings.js';
 import { Panel, h } from './ui/panel.js';
 import { OrbitCamera } from './ui/camera.js';
 import { Tools } from './ui/tools.js';
@@ -98,21 +98,19 @@ function loadBody() {
     bodyAssets = { data: await BodyData.open(new Uint8Array(bin)), images: { skin_m, dark_m, skin_f, dark_f, hair } }; renderer.body.load(bodyAssets.data, bodyAssets.images);
   })().catch((e) => { bodyWait = null; throw e; }));
 }
-const LIGHT_LEVEL = { night: 0.12, void: 0.2, window: 0.5, gallery: 0.55, studio: 0.6, sunset: 0.75, overcast: 0.95, day: 1.1 };
-const bodyParams = () => ({ sex: S.bodySex, activity: S.activity, pace: S.bodyPace, tone: S.tone, soft: S.softness, airTemp: S.airTemp, humidity: S.humidity, altitude: S.altitude, bodyClock: S.bodyClock, follow: S.followEyes, frozen: S.section !== 'none', light: (LIGHT_LEVEL[S.env] ?? 0.6) * S.ambient });
-const bodyLook = () => ({ tone: S.skinTone, hair: S.hairColor, iris: S.eyeColor, cloth: S.wearColor, peel: S.peel, xray: +S.xray, gain: S.xrayGain, section: S.section, cut: S.cut, classes: [S.showBones, S.showOrgans, S.showMuscles, S.showVessels, S.showOrgans].map(Number) });
 let bodyWas = {};
 function bodyEvents(b) {
   if (b.holding !== bodyWas.holding || b.limp !== bodyWas.limp) panel.live(b); bodyWas = { holding: b.holding, limp: b.limp };
   for (const e of b.events) { if (e === 'breath') hint('The urge to breathe won.', 3200); if (e === 'tired') hint('The muscles are tired. The body rests until it has recovered.', 4200); }
 }
 function showPart(i) {
-  part = i; renderer.body.picked = i ?? -1; const p = i == null || i < 0 ? null : renderer.body.parts[i], box = $('part'); box.hidden = !p && i !== -2; renderer.samples = 0; wake(); if (box.hidden) return;
+  part = i; renderer.body.picked = i ?? -1; const p = i == null || i < 0 ? null : renderer.body.parts[i], box = $('part'); box.hidden = !p && i !== -2 && i !== -3; renderer.samples = 0; wake(); if (box.hidden) return;
+  if (i === -3) { $('partname').textContent = 'Fat and connective tissue'; $('parttext').textContent = 'Wraps and cushions the organs and muscles, stores energy, and carries small vessels and nerves.'; return; }
   $('partname').textContent = p ? p.label : 'Skin'; $('parttext').textContent = p ? p.text : 'The largest organ, almost two square metres. It keeps water in and germs out, feels touch and pain, and sheds heat through its vessels and about three million sweat glands.';
 }
 function inspect(p) {
   if (!renderer.body.on) return; const d = tools.ray(p);
-  if (S.section !== 'none') { const i = renderer.body.pickSlice(camera.eye, d); showPart(i >= 0 ? i : null); return; }
+  if (S.section !== 'none') { const i = renderer.body.pickSlice(camera.eye, d); showPart(i === -1 ? null : i); return; }
   const i = renderer.body.pick(p[0] / tools.w, 1 - p[1] / tools.h); showPart(i >= 0 ? i : S.peel < 1 && tools.pickBody(p) ? -2 : null); if (S.peel < 0.05) hint('Move the Layers slider to look beneath the skin.', 3200);
 }
 
@@ -355,7 +353,7 @@ function start() {
   catch (e) { console.error(e); const l = $('loading'); l.classList.add('failed'); $('loadtext').textContent = `${e.message} Try a current version of Chrome, Edge, Firefox or Safari with hardware acceleration turned on.`; return; }
   if (!loadState()) { applyScene('veil'); S.tool = 'knife'; }
   if (software()) scaler.tier = 2; else if (phone) scaler.tier = 1;
-  if (phone || innerWidth <= 820) $('monitor').classList.add('folded');
+  if (phone || innerWidth <= 1120) $('monitor').classList.add('folded');
   if (innerWidth <= 820 || (phone && innerHeight <= 520)) app.classList.add('nopanel');
   tools = new Tools(stage, $('overlay'), { camera, send, mesh: () => mesh, wake, locked: () => photo, inspect,
     body: () => (person && renderer.body.on && renderer.body.g && S.section === 'none' ? { P: (person.view ||= new Float32Array(person.buf)), tri: renderer.body.g.tri } : null) });

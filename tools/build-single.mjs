@@ -1,6 +1,6 @@
 // Builds dist/cloth-simulator.html: the whole app in one file that also runs from file://.
 // The sources only use named imports and exports, so each module becomes one function scope.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,9 +30,11 @@ function bundle(entry) {
 const inlineScript = (s) => s.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
 const css = readFileSync(join(root, 'css/style.css'), 'utf8').replace(/url\(\.\.\/(assets\/[\w.-]+)\)/g, (_, f) => `url(data:image/webp;base64,${readFileSync(join(root, f)).toString('base64')})`);
 const worker = bundle('src/sim/worker.js'), main = bundle('src/main.js');
+// the body model and its pictures travel inside the file
+const bodyFiles = Object.fromEntries(readdirSync(join(root, 'assets')).filter((f) => f.startsWith('body')).map((f) => [f, `data:${f.endsWith('.webp') ? 'image/webp' : 'application/octet-stream'};base64,${readFileSync(join(root, 'assets', f)).toString('base64')}`]));
 let html = readFileSync(join(root, 'index.html'), 'utf8');
 html = html.replace('<link rel="stylesheet" href="css/style.css">', () => `<style>\n${css}</style>`)
-  .replace('<script type="module" src="src/main.js"></script>', () => `<script>\nglobalThis.CLOTH_WORKER = ${inlineScript(JSON.stringify(worker))};\n</script>\n<script>\n(() => {\n${inlineScript(main)}\n})();\n</script>`);
+  .replace('<script type="module" src="src/main.js"></script>', () => `<script>\nglobalThis.CLOTH_WORKER = ${inlineScript(JSON.stringify(worker))};\nglobalThis.CLOTH_ASSETS = ${JSON.stringify(bodyFiles)};\n</script>\n<script>\n(() => {\n${inlineScript(main)}\n})();\n</script>`);
 if (/src="src\/|href="css\//.test(html)) throw new Error('Something was not inlined');
 mkdirSync(join(root, 'dist'), { recursive: true });
 writeFileSync(join(root, 'dist/cloth-simulator.html'), html);

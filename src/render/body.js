@@ -123,10 +123,12 @@ export class BodyView {
   }
 
   // The structure a ray meets on the plane of a cross-section, or -1.
-  pickSlice(eye, dir) {
+  pickSlice(eye, dir) {      // -1 is outside the body, -3 is fat and connective tissue
     const g = this.g; if (!this.on || !g || this.look.section === 'none') return -1; const o = this.data.at.root * 12, M = this.state.M, V = this.data.vox, back = (v, t) => [0, 1, 2].map((a) => { let s = 0; for (let r = 0; r < 3; r++) s += M[o + r * 4 + a] * (v[r] - (t ? M[o + r * 4 + 3] : 0)); return s; });
     const e = back(eye, true), d = back(dir, false), n = this.cutPlane(), den = d[0] * n[0] + d[1] * n[1] + d[2] * n[2], t = -(e[0] * n[0] + e[1] * n[1] + e[2] * n[2] + n[3]) / den; if (!(t > 0)) return -1; this.ids ||= {}; const id = (this.ids[this.sex] ||= Uint8Array.from(this.data.ints(`vox.id.${this.sex}`)));
-    const q = [0, 1, 2].map((a) => Math.floor((e[a] + d[a] * t - g.lo[a]) / V)); if (q.some((v, a) => v < 0 || v >= g.dim[a])) return -1; const v = id[(q[2] * g.dim[1] + q[1]) * g.dim[0] + q[0]]; return v > 1 && v < 255 ? v - 2 : -1;
+    const q = [0, 1, 2].map((a) => Math.floor((e[a] + d[a] * t - g.lo[a]) / V)); if (q.some((v, a) => v < 0 || v >= g.dim[a])) return -1; const at = (x, y, z) => (x < 0 || y < 0 || z < 0 || x >= g.dim[0] || y >= g.dim[1] || z >= g.dim[2] ? 0 : id[(z * g.dim[1] + y) * g.dim[0] + x]), v = at(...q); if (!v) return -1; if (v > 1 && v < 255) return v - 2; if (v === 255) return this.parts.findIndex((p) => p.name === 'heart');      // the blood in its chambers
+    // between two parts: the nearest one within a centimetre, or else the tissue itself
+    let best = 5, near = 0; for (let z = -2; z <= 2; z++) for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) { const w = at(q[0] + x, q[1] + y, q[2] + z), l = x * x + y * y + z * z; if (l < best && w > 1 && w < 255) { best = l; near = w; } } return near ? near - 2 : -3;
   }
 
   // Index of the structure under a point of the view (0..1, from the bottom left), or -1.

@@ -195,6 +195,7 @@ export class Physiology {
     // brain waves: slow and tall asleep, alpha at rest, small and fast when busy
     const a = this.arousal, ph = this.eegPh, f = [1.4, 5.5, 10, 21, 34], amp = [1.1 * (1 - ramp(a, 0.05, 0.25)) + 0.05, 0.4 * (1 - ramp(a, 0.1, 0.35)) + 0.05, 0.42 * exp(-(((a - 0.32) / 0.13) ** 2)), 0.08 + 0.22 * a, 0.03 + 0.16 * a]; let s = 0;
     for (let i = 0; i < 5; i++) { ph[i] += 2 * PI * f[i] * dt * (1 + 0.25 * sin(this.time * (0.7 + i * 0.37) + i)); s += amp[i] * sin(ph[i]) * (0.75 + 0.35 * sin(this.time * (0.9 + 0.3 * i) + 2 * i)); } w.eeg = s;
+    if (this.trace && (this.odd = !this.odd)) { if (this.trace.length > 6000) this.trace.length = 0; this.trace.push(w.ecg, w.art, w.pleth, w.resp, w.co2, w.eeg); }      // 200 samples a second for the monitor
   }
 
   // What the monitor and the renderer show.

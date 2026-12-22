@@ -2,6 +2,7 @@
 import { WASM_BASE64 } from './cloth-wasm.js';
 import { sceneById } from './scenes.js';
 import { bakeSDF } from './sdf.js';
+import { BodyLink } from '../body/link.js';
 
 // Mirrors the PR_* enum in cloth.c.
 const PR = ['gravity', 'substeps', 'density', 'kWarp', 'kWeft', 'kShear', 'kBend', 'damp', 'bendDamp', 'windX', 'windY', 'windZ',
@@ -16,7 +17,7 @@ const EMITTERS = 4, POUR = 3;       // the last emitter belongs to the pour tool
 
 // Sheets sit side by side in material space so that rest distances never alias.
 export const SHEET_STRIDE = 8;
-const F_PIN = 1, F_BORDER = 2, GROUPS = 8, MAXCOL = 16;
+const F_PIN = 1, F_BORDER = 2, GROUPS = 8, MAXCOL = 48;
 
 function decodeBase64(s) {
   if (typeof Buffer !== 'undefined') return Buffer.from(s, 'base64');
@@ -67,7 +68,9 @@ export class ClothSim {
     this.maxF = x.getMaxF();
     this.FP = f(x.ptrFP(), this.maxF * 4); this.FV = f(x.ptrFV(), this.maxF * 4); this.FO = f(x.ptrFO(), this.maxF * 4);
     this.WP = f(x.ptrWP(), 32); this.TK = f(x.ptrTK(), 8); this.EM = f(x.ptrEMT(), EMITTERS * 12); this.WT = f(x.ptrWT(), nv);
+    const ns = x.getMaxSkin() * 4; this.SK0 = f(x.ptrSK0(), ns); this.SK1 = f(x.ptrSK1(), ns); this.SKN = f(x.ptrSKN(), ns); this.HIT = f(x.ptrHIT(), MAXCOL * 8);
     this.maxV = nv; this.maxT = nt;
+    this.people = {}; this.person = null; this.bodyParams = {};      // prepared data per sex, the one in the scene, and their settings
     this.p = { ...DEFAULTS };
     this.colliders = [];
     this.undoStack = []; this.crumbs = [];
@@ -80,11 +83,14 @@ export class ClothSim {
   setParams(p) {
     const before = this.p;
     this.p = { ...this.p, ...p };
-    this.writeParams();
+    this.writeParams(); this.bodyChanged();
     const mat = ['density', 'kWarp', 'kWeft', 'kShear', 'plastic'].some((k) => before[k] !== this.p[k]);
     if ((before.lra !== this.p.lra || before.taut !== this.p.taut) && this.nv) this.x.refreshPins();
     if (mat && this.nv) this.x.refreshMaterial();
   }
+
+  setBody(p) { this.bodyParams = { ...this.bodyParams, ...p }; this.bodyChanged(); }
+  bodyChanged() { if (this.person) this.person.human.setParams({ ...this.bodyParams, wind: this.p.windSpeed, gravity: Math.max(0, this.p.gravity), floor: this.p.floor }); }
 
   writeParams() {
     const p = this.p, w = (k, v) => { this.PR[PI_[k]] = v; };
@@ -138,7 +144,9 @@ export class ClothSim {
 
   // ------------------------------------------------------------------ scene
   load(sceneId, res = 128, detail = 1) {
-    const def = sceneById(sceneId), s = def.build();
+    const def = sceneById(sceneId), who = def.person && (this.people[this.bodyParams.sex] || Object.values(this.people)[0]); this.x.setSkin(0);
+    if (def.person && !who) throw new Error('The body data has not arrived');
+    this.person = who ? new BodyLink(this, who, def.person, this.bodyParams) : null; const s = def.build(this.person);
     this.def = def; this.scene = s; this.time = 0; this.undoStack = []; this.crumbs = [];
     this.x.grabEnd(); this.x.setMarks(0); this.x.setNZip(0); this.blow(null);
     this.shots = (s.shots || []).map((q) => ({ ...q }));
@@ -161,6 +169,7 @@ export class ClothSim {
     this.x.setCounts(this.nv, this.nt);
     this.x.setTime(0);
     if (s.animate) { this.animate(0); this.settleKinematics(); }
+    if (this.person) { this.person.attach(s); this.bodyChanged(); }
     this.loadWater(s.water, res, detail);
     this.x.rebuild();
     this.x.computeFrame();
@@ -301,8 +310,9 @@ export class ClothSim {
     this.time += dt;
     this.animate(this.time); this.runWater();
     for (const s of this.shots) if (!s.done && this.time >= s.t) { s.done = true; this.throwBall(s.pos.slice(), s.vel.slice(), s.r, s.mass, s.mat); }
+    if (this.person) this.person.before(dt);
     const nv = this.x.getNV();
-    const r = this.x.step(dt);
+    const r = this.x.step(dt); if (this.person) this.person.after(dt);
     if (this.x.getNV() !== nv || r > 0) this.syncCounts();
     if (r < 0) this.unstable = (this.unstable || 0) - r;
     for (const c of this.solid) if (c.mass) { const o = c.slot * 32; c.pos = Array.from(this.CO.subarray(o + 5, o + 8)); c.quat = Array.from(this.CO.subarray(o + 8, o + 12)); }

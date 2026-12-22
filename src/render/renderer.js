@@ -4,6 +4,7 @@ import { Textiles } from './textiles.js';
 import { Post } from './post.js';
 import { meshFor } from './meshes.js';
 import { Water, liquidLook } from './water.js';
+import { BodyView } from './body.js';
 import { envById, envUniforms, keyDirection, DomeSampler } from './env.js';
 import { add, sub, scale, dot, cross, normalize, mul, perspective, lookAt, orthoLight, basis, fromTRS, hexToLinear } from '../math.js';
 
@@ -30,7 +31,7 @@ export class Renderer {
     this.programs = new Map();
     this.textiles = new Textiles(gl, this.aniso);
     this.post = new Post(gl);
-    this.water = new Water(this);
+    this.water = new Water(this); this.body = new BodyView(this);
     this.solids = []; this.meshCache = new Map();
     this.nv = this.nt = this.nb = 0; this.hand = 1;
     this.center = [0, 0.8, 0]; this.radius = 1.8;
@@ -60,7 +61,7 @@ export class Renderer {
     this.pSky = this.prog('sky', S.SKY_VS, S.SKY_FS);
     this.pDepth = this.prog('cloth depth', S.CLOTH_DEPTH_VS, S.DEPTH_FS);
     this.pSolidDepth = this.prog('solid depth', S.SOLID_DEPTH_VS, S.DEPTH_FS);
-    this.water.setQuality(q, D);
+    this.water.setQuality(q, D); this.body.setQuality(D);
     for (const t of [this.keyTex, this.domeTex]) if (t) gl.deleteTexture(t);
     for (const f of [this.keyFbo, this.domeFbo]) if (f) gl.deleteFramebuffer(f);
     const depth = (n) => texture(gl, { w: n, h: n, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, min: gl.NEAREST, mag: gl.NEAREST });
@@ -278,6 +279,7 @@ export class Renderer {
   fitBounds() {
     const b = this.box, wb = this.water.body, lo = b ? b.slice(0, 3) : [1e9, 1e9, 1e9], hi = b ? b.slice(3, 6) : [-1e9, -1e9, -1e9];
     if (wb) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], wb[0][a]); hi[a] = Math.max(hi[a], wb[1][a]); }
+    if (this.body.on) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], this.body.box[a]); hi[a] = Math.max(hi[a], this.body.box[a + 3]); }
     for (const s of this.solids) { const r = Math.min(s.mesh.r, 1.3); for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], s.pos[a] - r); hi[a] = Math.max(hi[a], s.pos[a] + r); } }
     for (let a = 0; a < 3; a++) { lo[a] = Math.max(lo[a], a === 1 ? -0.05 : -2.6); hi[a] = Math.min(hi[a], a === 1 ? 3.6 : 2.6); if (hi[a] < lo[a]) hi[a] = lo[a] + 0.1; }
     const q = 0.1, c = lo.map((v, a) => Math.round((v + hi[a]) / 2 / q) * q);
@@ -297,6 +299,7 @@ export class Renderer {
       this.pSolidDepth.finish(); gl.useProgram(this.pSolidDepth.p); setUniforms(gl, this.pSolidDepth, { uViewProj: vp, uOpacity: 1 });
       for (const s of this.solids) { if (s.mat === 'glass') continue; gl.uniformMatrix4fv(this.pSolidDepth.u.uModel.loc, false, s.model); gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0); }
     }
+    this.body.depth(vp);
   }
 
   shadows(kd, seed) {
@@ -339,7 +342,7 @@ export class Renderer {
     this.tMir = texture(gl, { w: mw, h: mh, internal: gl.RGBA16F, levels: this.mLods + 1, min: gl.LINEAR_MIPMAP_LINEAR });
     this.tMirD = texture(gl, { w: mw, h: mh, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, min: gl.NEAREST, mag: gl.NEAREST });
     this.fMir = framebuffer(gl, [this.tMir], this.tMirD);
-    this.post.resize(w, h, this.float);
+    this.post.resize(w, h, this.float); this.body.resize(w, h);
   }
 
   // ------------------------------------------------------------------ draw
@@ -367,6 +370,7 @@ export class Renderer {
         gl.bindVertexArray(s.mesh.vao); gl.drawElements(gl.TRIANGLES, s.mesh.n, gl.UNSIGNED_INT, 0);
       }
     }
+    this.body.draw(vp, eye, common, mirror);
   }
 
   // layer: see uLayer. Water is drawn between the cloth behind it and the see-through cloth in front.
@@ -440,6 +444,7 @@ export class Renderer {
     const box = (lo, hi) => { let s = 0; for (let a = 0; a < 3; a++) s += Math.max(lo[a] - eye[a], 0, eye[a] - hi[a]) ** 2; d = Math.min(d, Math.sqrt(s)); };
     if (this.box) box(this.box.slice(0, 3), this.box.slice(3, 6));
     if (this.water.body) box(...this.water.body);
+    if (this.body.on) box(this.body.box.slice(0, 3), this.body.box.slice(3, 6));
     for (const s of this.solids) d = Math.min(d, Math.max(0, Math.hypot(s.pos[0] - eye[0], s.pos[1] - eye[1], s.pos[2] - eye[2]) - s.mesh.r));
     for (const a of [-1, 1]) for (const b of [-1, 1]) { const v = x[1] * a * t * aspect + y[1] * b * t - z[1]; if (v < 0) d = Math.min(d, eye[1] / -v); }
     return Math.max(0.02, d * 0.6);
@@ -466,7 +471,7 @@ export class Renderer {
   // cam: { eye, at, fov, focus, aperture } ; o: look options
   render(cam, o) {
     const gl = this.gl, W = this.vw, H = this.vh;
-    if (!(this.nt || this.water.on) || !this.fabric || !this.env) return;
+    if (!(this.nt || this.water.on || this.body.on) || !this.fabric || !this.env) return;
     for (const p of [this.pCloth, this.pRim, this.pFray, this.pSolid, this.pFloor, this.pSky]) p.finish();
     if (this.solids.some((s) => s.mat === 'glass')) this.water.look ||= liquidLook({ waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1 }, hexToLinear);
     this.frame++;
@@ -490,7 +495,7 @@ export class Renderer {
     const wet = this.water.on && !!this.water.look; if (wet) { this.water.build(o.floor); this.water.caustics(kd, o.floor); }
 
     const { near, far, eye, proj, view, vp } = this.camera(cam, jx, jy, lx, ly);
-    this.near = near; this.far = far;
+    this.near = near; this.far = far; this.body.last = { vp, eye };
     this.pix = (2 * Math.tan(cam.fov / 2)) / H;
 
     const F = this.env.floor, common = {
@@ -523,6 +528,7 @@ export class Renderer {
     gl.useProgram(this.pSky.p);
     gl.depthFunc(gl.LEQUAL);
     setUniforms(gl, this.pSky, { ...this.envU, ...this.back, uInvViewProj: invert(vp) }); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.body.shell(vp, eye, common);
     if (this.sheer) this.drawCloth(vp, eye, common, false, veiled ? 1 : 0);
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fMs); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.fRes);
@@ -537,7 +543,7 @@ export class Renderer {
       this.water.over(this.fMs, this.fRes, W, H);
     }
 
-    let tex = this.tCol;
+    let tex = this.body.xray(this.tCol, vp, eye);
     if (photo) { this.samples++; tex = this.post.accumulate(tex, this.samples); }
     this.present(cam, o, tex, !!photo);
   }

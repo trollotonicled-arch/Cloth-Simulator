@@ -12,7 +12,7 @@ export class Ragdoll {
     this.im = Float64Array.from(rig.seg, (s) => 1 / s.m); this.i1 = Float64Array.from(rig.seg, (s) => 1 / Math.max(s.inertia[0], 0.0012)); this.i2 = Float64Array.from(rig.seg, (s) => 1 / Math.max(s.inertia[1], 0.0022));
     this.target = rig.joints.map(() => [0, 0, 0, 1]); this.lastTarget = rig.joints.map(() => [0, 0, 0, 1]); this.spin = rig.joints.map(() => [0, 0, 0]);
     this.tone = 1; this.strength = Float64Array.from(rig.joints, () => 1); this.gravity = 9.81; this.friction = 0.75; this.floor = true; this.colliders = [];
-    this.root = { on: 0, x: [0, 0, 0], q: [0, 0, 0, 1], v: [0, 0, 0], px: null, fh: 450, fv: 950, tq: 420 };
+    this.root = { on: 0, x: [0, 0, 0], q: [0, 0, 0, 1], v: [0, 0, 0], px: null, fh: 450, fv: 950, tq: 420, kh: 5200, kv: 15000 };
     this.grips = new Map(); this.pushes = [];
     const c = rig.contacts; this.cs = Uint8Array.from(c, (p) => p.s); this.cr = Float64Array.from(c.flatMap((p) => p.r)); this.cl = new Float64Array(c.length); this.load = new Float64Array(n); this.touching = 0;
     this.caps = rig.capsules.map((k) => ({ s: k.s, a: vsub(k.a, rig.seg[k.s].com), b: vsub(k.b, rig.seg[k.s].com), r: k.r, wa: [0, 0, 0], wb: [0, 0, 0] }));
@@ -78,7 +78,7 @@ export class Ragdoll {
       }
       if (root.on > 0) {
         const X = vadd(r0, vmul(vsub(root.x, r0), f)), hip = this.point(0, vsub(rig.d.head[0], rig.seg[0].com)), d = vsub(X, hip), g = root.on;
-        this.pull(0, vsub(hip, this.getX(0)), -1, null, [d[0], 0, d[2]], ih2 / (5200 * g), root.fh * g * h * h); this.pull(0, vsub(hip, this.getX(0)), -1, null, [0, d[1], 0], ih2 / (15000 * g), root.fv * g * h * h);
+        this.pull(0, vsub(hip, this.getX(0)), -1, null, [d[0], 0, d[2]], ih2 / (root.kh * g), root.fh * g * h * h); this.pull(0, vsub(hip, this.getX(0)), -1, null, [0, d[1], 0], ih2 / (root.kv * g), root.fv * g * h * h);
         const e = qlog(qmul(root.q, qinv(this.getQ(0)))); this.twist(0, -1, vsub(e, vmul(rw, (1 - f) * dt)), ih2 / (1400 * g), root.tq * g * h * h);
       }
       for (const g of this.grips.values()) { const p = this.point(g.s, g.r); this.pull(g.s, vsub(p, this.getX(g.s)), -1, null, vsub(g.to, p), ih2 / g.k, g.max * h * h); }

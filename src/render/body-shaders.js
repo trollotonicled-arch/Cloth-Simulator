@@ -38,7 +38,7 @@ layout(location = 1) in vec3 aNrm;
 layout(location = 2) in vec2 aMisc;      // blood in the skin; 1 for hair cards
 layout(location = 3) in vec2 aUv;
 layout(location = 4) in vec3 aRest;
-layout(location = 5) in float aHem;      // metres inside the garment, negative outside
+layout(location = 5) in float aHem;      // skin: how much of the arm; the shader finds the edges of the clothes itself
 uniform mat4 uViewProj;
 out vec3 vPos, vN, vRest; out vec2 vUv; out float vHem, vBlood;
 void main() { vPos = aPos; vN = aNrm; vRest = aRest; vUv = aUv; vHem = aHem; vBlood = aMisc.x; gl_Position = uViewProj * vec4(aPos, 1.0); }`;
@@ -65,14 +65,31 @@ uniform vec4 uState, uState2;            // flush, pallor, sweat, goosebumps; bl
 out vec4 frag;
 
 // Nearest bump of a jittered grid: centre offset and distance.
+// Light through skin: where the body itself is the blocker, the shadow map tells how much tissue lies in between.
+vec3 through(vec3 p, vec3 n, float noise, float dark) {
+  vec3 q = (uKeyMat * vec4(p, 1.0)).xyz * 0.5 + 0.5; if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, vec2(1.0)))) return vec3(1.0);
+  float w = 0.0022 / uSceneR, z = 0.0; for (int i = 0; i < 8; i++) z += max(0.0, q.z - texture(uKeyDepth, q.xy + vogel(i, 8, noise * 6.2832) * w).r); float th = max(z / 8.0 * 2.0 * uSceneR - 0.0035, 0.0);
+  return exp(-vec3(th) / (vec3(0.0075, 0.0026, 0.0017) * (1.0 - 0.45 * dark)));
+}
 vec4 bumps(vec3 p) { vec3 i = floor(p), f = p - i; float b = 9.0; vec3 v = vec3(0.0); float id = 0.0; for (int k = 0; k < 8; k++) { vec3 o = vec3(k & 1, (k >> 1) & 1, k >> 2) + step(0.5, f) - 1.0, h = vec3(hash13(i + o), hash13(i + o + 19.1), hash13(i + o + 47.7)), q = o + 0.2 + 0.6 * h - f; float d = dot(q, q); if (d < b) { b = d; v = q; id = h.x; } } return vec4(v, id); }
+// Signed distance to the edges of the clothes, the same shapes as tools/body/volume.py cuts. arm: share of the arm in this point.
+uniform vec3 uHip, uKnee, uShoulder, uElbow; uniform float uTop;
+float garment(vec3 p, float arm) {
+  float x = abs(p.x), k = uHip.y / 0.97; vec2 leg = uKnee.xy - uHip.xy; float L = length(vec3(leg, uKnee.z - uHip.z)), d = min(uHip.y + 0.088 * k - p.y, L * 0.42 - dot(vec2(x, p.y) - uHip.xy, leg) / L);
+  if (uTop > 0.5) {
+    float neck = (length(vec2(x, min(p.y - uShoulder.y - 0.066, 0.0))) - 0.074), side = uShoulder.x - 0.008 + clamp(uShoulder.y - 0.05 - p.y, 0.0, 0.1) * 1.2 - x + clamp(uShoulder.y - 0.12 - p.y, 0.0, 1.0);
+    vec3 q = vec3(x, p.yz) - uShoulder, e = uElbow - uShoulder; float t = clamp(dot(q, e) / dot(e, e), 0.0, 1.0), hole = length(q - e * t) - mix(0.056, 0.045, t);
+    d = max(d, min(min(min(p.y - uHip.y, neck), min(side, hole)), uShoulder.y + 0.12 - p.y));
+  }
+  return x > uShoulder.x + 0.05 ? min(d, (0.45 - arm) * 0.09) : d;
+}
 vec3 slope(vec3 p) { const vec2 e = vec2(0.35, -0.35); return e.xyy * vnoise(p + e.xyy) + e.yyx * vnoise(p + e.yyx) + e.yxy * vnoise(p + e.yxy) + e.xxx * vnoise(p + e.xxx); }
 
 void main() {
   if (vPos.y < uClip) discard;
   peel(vRest);
   vec3 V = normalize(uEye - vPos), G = normalize(vN); if (dot(cross(dFdx(vPos), dFdy(vPos)), G) == 0.0) G = V;
-  float pix = length(fwidth(vRest)), hem = vHem, fw = max(fwidth(vHem), 1e-5), cloth = smoothstep(-fw, fw, hem);
+  float hem = garment(vRest, vHem), fw = max(fwidth(hem), 1e-5), cloth = smoothstep(-fw, fw, hem), pix = length(fwidth(vRest));
   vec3 lt = texture(uLight, vUv).rgb, dk = texture(uDark, vUv).rgb;
   vec3 alb = exp(mix(log(lt * lt + 1e-4), log(dk * dk + 1e-4), uTone)); alb = pow(alb, vec3(1.0));
   // the picture knows creases, lips and nails that the mesh does not have
@@ -90,7 +107,7 @@ void main() {
     float flush = uState.x * (0.35 + 0.65 * max(cheek, nose * 0.8)) + max(vBlood, 0.0) * 0.8 + 0.16 * cheek, pale = sat(max(-vBlood, uState.y * 0.45));
     alb *= mix(vec3(1.0), vec3(1.03, 0.70, 0.69), sat(flush) * (1.0 - 0.45 * uTone)); alb = mix(alb, vec3(lum(alb)) * vec3(1.16, 1.06, 0.95) * 1.06, pale * 0.62 * (1.0 - 0.5 * uTone));
     alb = mix(alb, lum(alb) * vec3(0.98, 0.86, 1.22), uState2.x * (0.25 + 0.65 * lips));
-    oil = head * 0.35 + nose * 0.3; rough = mix(0.50, 0.40, oil); rough = mix(rough, 0.33, lips);
+    oil = head * 0.35 + nose * 0.3; rough = mix(0.56, 0.43, oil); rough = mix(rough, 0.33, lips);
     if (uState.z > 0.01) {
       vec3 q = vRest * vec3(185.0, 150.0, 185.0); vec4 b = bumps(q); float where = sat(0.35 + head * 0.6 + smoothstep(1.1, 1.3, vRest.y) * 0.2), on = step(b.w, uState.z * where * 0.85), d = length(b.xyz), drop = on * smoothstep(0.42, 0.34, d) * mid;
       n = normalize(n - normalize(b.xyz + 1e-5) * smoothstep(0.05, 0.4, d) * drop * 0.85); wet = max(drop, uState.z * 0.45 * where); rough = mix(rough, 0.20, uState.z * where * 0.7); rough = mix(rough, 0.09, drop);
@@ -109,17 +126,13 @@ void main() {
   vec3 wrap = vec3(0.30, 0.11, 0.05) * live * (1.0 - 0.45 * uTone);            // light travels furthest through skin when it is red
   {
     vec3 L = uKeyDir; float ng = dot(G, L), nl = dot(n, L); vec3 ns = vec3(dot(soft, L), mix(dot(soft, L), nl, 0.6), nl), d = max((ns + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0);
-    if (ng > -0.32) {
-      float s = keyShadow(vPos + G * (0.0035 + 0.006 * (1.0 - max(ng, 0.0))) + L * 0.012 * smoothstep(0.25, -0.3, ng), ng > 0.05 ? G : L, noise); vec3 E = uKeyCol * caustic(vPos);
-      dif += E * d * pow(vec3(s), mix(vec3(1.0), vec3(0.66, 0.95, 1.08), live)); 
-      if (nl > 0.0 && ng > 0.0) {
-        vec3 H = normalize(L + V); float nh = dot(n, H), vh = max(dot(V, H), 0.0), ka = max(a, uKeyTan * 0.35), kb = max(ka * 0.42, 0.012); vec3 K = E * s * nl * PI;
-        spc += K * F_schlick(f0, vh) * (mix(D_ggx(nh, ka) * V_smith(nv, nl, ka), D_ggx(nh, kb) * V_smith(nv, nl, kb), 0.22 + 0.3 * oil) * (live + 0.35 * cloth)) * (1.0 + wet * 0.6);
-        spc += K * sheen * mix(uCloth, vec3(0.6), 0.4) * 0.10 * D_charlie(max(nh, 0.0), 0.55) * V_neubelt(nv, nl);
-      }
+    vec3 E = uKeyCol * caustic(vPos); float s = ng > 0.0 ? keyShadow(vPos + G * (0.0035 + 0.007 * (1.0 - ng)), G, noise) : 0.0; vec3 tr = live > 0.5 ? through(vPos, G, noise, uTone) : vec3(0.0);
+    dif += E * (d * max(vec3(s), tr * live) + tr * live * 0.13 * smoothstep(0.35, -0.45, ng));                      // ears, nostrils and fingers glow when lit from behind
+    if (nl > 0.0 && ng > 0.0) {
+      vec3 H = normalize(L + V); float nh = dot(n, H), vh = max(dot(V, H), 0.0), ka = max(a, uKeyTan * 0.35), kb = max(ka * 0.45, 0.012); vec3 K = E * s * nl * PI;
+      spc += K * F_schlick(f0, vh) * (mix(D_ggx(nh, ka) * V_smith(nv, nl, ka), D_ggx(nh, kb) * V_smith(nv, nl, kb), 0.10 + 0.4 * oil) * (live + 0.35 * cloth)) * (1.0 + wet * 0.8);
+      spc += K * sheen * mix(uCloth, vec3(0.6), 0.4) * 0.10 * D_charlie(max(nh, 0.0), 0.55) * V_neubelt(nv, nl);
     }
-    // ears, nostrils and fingers glow when lit from behind
-    if (live > 0.5 && ng < 0.35) { vec3 q = (uKeyMat * vec4(vPos + G * 0.001, 1.0)).xyz * 0.5 + 0.5; float th = max(0.0, (q.z - texture(uKeyDepth, q.xy).r) * 2.0 * uSceneR) + 0.0008; dif += uKeyCol * exp(-vec3(th) / (vec3(0.0052, 0.0017, 0.0010) * (1.0 - 0.5 * uTone))) * 0.42 * smoothstep(0.35, -0.5, ng); }
   }
   float so = 0.0, sw = 1e-4;
   for (int i = 0; i < DOME; i++) {
@@ -128,7 +141,7 @@ void main() {
     dif += (uDomeCol[i].rgb * pow(vec3(vis), mix(vec3(1.0), vec3(0.75, 0.97, 1.04), live)) + uAvgIrr * mix(vec3(0.18), alb * vec3(0.9, 0.6, 0.5) + 0.06, live) * (1.0 - vis) * uDomeCol[i].w) * p; so += wR * vis; sw += wR;
   }
   float occ = sat(so / sw * 1.05); vec2 ab = envBRDF(rough, nv), ac = envBRDF(rough * 0.62, nv);
-  spc += occ * mix(envSpec(R, rough) * (f0 * ab.x + ab.y), envSpec(R, rough * 0.62) * (f0 * ac.x + ac.y), 0.25 + 0.3 * oil) * (1.0 + wet * 0.5) * (1.0 - 0.35 * cloth);
+  spc += occ * mix(envSpec(R, rough) * (f0 * ab.x + ab.y), envSpec(R, rough * 0.62) * (f0 * ac.x + ac.y), 0.10 + 0.35 * oil) * (1.0 + wet * 0.5) * (1.0 - 0.35 * cloth);
   dif *= 1.0 - 0.5 * pow(1.0 - nv, 5.0);
   frag = vec4(alb * dif / PI + spc, 1.0);
 }`;
@@ -140,17 +153,17 @@ uniform sampler2D uAtlas; uniform vec3 uHair; uniform float uClip, uHeadY; unifo
 out vec4 frag;
 void main() {
   if (vPos.y < uClip) discard;
-  peel(vRest); vec4 t = texture(uAtlas, vUv); float al = uPart == 0 ? sat((t.a - 0.5) / max(fwidth(t.a), 0.02) + 0.5) : t.a * 1.25; if (al < 0.04) discard;
-  vec3 V = normalize(uEye - vPos), T = normalize(vN + 1e-5), G = normalize(cross(dFdx(vPos), dFdy(vPos))); G = dot(G, V) < 0.0 ? -G : G;
-  float l = t.r, noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy); vec3 out_ = normalize(vec3(vRest.x, (vRest.y - uHeadY - 0.09) * 0.8, vRest.z - 0.03)); vec3 N = normalize(mix(G, out_, 0.35));
+  peel(vRest); vec4 t = texture(uAtlas, vUv); float st = vnoise(vec3(vUv.x * 2600.0, vUv.y * 70.0, 1.0)) * 0.6 + vnoise(vec3(vUv.x * 900.0, vUv.y * 40.0, 5.0)) * 0.4, al = uPart == 0 ? sat((t.a - 0.55 + (st - 0.5) * 0.9) * 3.0 + 0.5) : t.a * 1.25; if (al < 0.04) discard;
+  vec3 V = normalize(uEye - vPos), T = normalize(vN + (vec3(st, vnoise(vec3(vUv * vec2(700.0, 50.0), 9.0)), 1.0 - st) - 0.5) * 0.35 + 1e-5), G = normalize(cross(dFdx(vPos), dFdy(vPos))); G = dot(G, V) < 0.0 ? -G : G;
+  float l = clamp(t.r + (uPart == 0 ? (st - 0.5) * 0.30 : 0.0), 0.0, 1.0), noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy); vec3 out_ = normalize(vec3(vRest.x, (vRest.y - uHeadY - 0.09) * 0.8, vRest.z - 0.03)); vec3 N = normalize(mix(G, out_, 0.35));
   vec3 base = uPart == 2 ? vec3(0.012, 0.009, 0.008) : uHair * (uPart == 1 ? 0.75 : 1.0) * mix(0.35, 1.9, l * l * 1.6), dif = vec3(0.0), spc = vec3(0.0); float shift = (l - 0.43) * 0.5;
   vec3 T1 = normalize(T - N * (shift - 0.10)), T2 = normalize(T - N * (shift + 0.16)); float tv1 = dot(T1, V), tv2 = dot(T2, V);
   { vec3 L = uKeyDir; float g = dot(N, L), s = keyShadow(vPos + G * 0.004 + L * 0.006, L, noise); vec3 E = uKeyCol * s; float th = dot(T, L);
     dif += E * sat(g * 0.7 + 0.3) * sqrt(max(1.0 - th * th, 0.0)); float h1 = dot(T1, normalize(L + V)), h2 = dot(T2, normalize(L + V)), f = smoothstep(-0.2, 0.3, g);
-    spc += E * f * (pow(max(1.0 - h1 * h1, 0.0), 70.0) * 0.17 + base * pow(max(1.0 - h2 * h2, 0.0), 14.0) * 1.1); }
+    spc += E * f * (pow(max(1.0 - h1 * h1, 0.0), 60.0) * 0.045 + base * pow(max(1.0 - h2 * h2, 0.0), 12.0) * 0.6); }
   float occ = 0.0, w = 1e-4;
   for (int i = 0; i < DOME; i++) { vec3 L = uDomeDir[i]; float g = dot(N, L), vis = domeShadow(i, vPos + G * 0.006 + L * 0.012, L, noise), th = dot(T, L); dif += (uDomeCol[i].rgb * vis + uAvgIrr * 0.10 * (1.0 - vis) * uDomeCol[i].w) * sat(g * 0.7 + 0.3) * sqrt(max(1.0 - th * th, 0.0)) * 0.9; float q = max(g, 0.0) + 0.05; occ += vis * q; w += q; }
-  vec3 R = reflect(-V, normalize(N - T1 * dot(N, T1))); spc += envSpec(R, 0.45) * (0.035 + base * 0.45) * occ / w * (0.5 + l);
+  vec3 R = reflect(-V, normalize(N - T1 * dot(N, T1))); spc += envSpec(R, 0.6) * (0.007 + base * 0.26) * occ / w * (0.25 + 1.3 * l * l);
   frag = vec4(base * dif / PI * 1.15 + spc * (uPart == 2 ? 0.2 : 1.0) * smoothstep(0.1, 0.5, l + 0.15), al);
 }`;
 
@@ -158,7 +171,7 @@ void main() {
 export const EYE_VS = `
 layout(location = 0) in vec3 aPos;
 uniform mat4 uViewProj; uniform vec4 uRow[3], uBall; out vec3 vPos, vN, vDir, vRest; out vec2 vUv;
-void main() { vDir = aPos; float r = uBall.w * (1.0 + 0.055 * smoothstep(0.91, 1.0, aPos.z)); vec4 p = vec4(uBall.xyz + aPos * r, 1.0); vRest = p.xyz; vUv = vec2(0.0);
+void main() { vDir = aPos; float r = uBall.w * (1.0 + 0.07 * smoothstep(0.90, 1.0, aPos.z)); vec4 p = vec4(uBall.xyz + aPos * r, 1.0); vRest = p.xyz; vUv = vec2(0.0);
   vPos = vec3(dot(uRow[0], p), dot(uRow[1], p), dot(uRow[2], p)); vN = vec3(dot(uRow[0].xyz, aPos), dot(uRow[1].xyz, aPos), dot(uRow[2].xyz, aPos)); gl_Position = uViewProj * vec4(vPos, 1.0); }`;
 export const EYE_FS = COMMON + LIGHTS + PEEL + `
 in vec3 vPos, vN, vDir, vRest; uniform vec4 uRow[3]; uniform vec3 uIris; uniform float uPupil, uClip, uLid; out vec4 frag;
@@ -192,7 +205,7 @@ out vec3 vPos, vN, vRest, vCol; out vec2 vUv; flat out vec3 vFib; out float vTen
 void main() {
   vec4 col = uPartCol[aPart]; vPart = int(aPart); vCol = col.rgb; vUv = vec2(0.0); vTendon = aNrm.w; vRest = aPos;
   if (col.a < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vPos = vN = vFib = vec3(0.0); return; }
-  vec3 n = normalize(aNrm.xyz), p = alive(aPos, n, uPartKind[aPart]) + n * uSwell; vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0);
+  vec3 n = normalize(aNrm.xyz), p = alive(aPos, n, uPartKind[aPart]) + n * (uSwell - (uPartKind[aPart] == 1 ? 0.0018 : 0.0)); vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0);
   for (int k = 0; k < 4; k++) { int j = int(aBone[k]); float w = aWeight[k]; if (w <= 0.0) continue; a += w * texelFetch(uBones, ivec2(0, j), 0); b += w * texelFetch(uBones, ivec2(1, j), 0); c += w * texelFetch(uBones, ivec2(2, j), 0); }
   vec4 q = vec4(p, 1.0); vPos = vec3(dot(a, q), dot(b, q), dot(c, q)); vN = vec3(dot(a.xyz, n), dot(b.xyz, n), dot(c.xyz, n));
   vec2 f = aFibre * 2.0 - 1.0; vec3 g = vec3(f, 1.0 - abs(f.x) - abs(f.y)); if (g.z < 0.0) g.xy = (1.0 - abs(g.yx)) * vec2(g.x < 0.0 ? -1.0 : 1.0, g.y < 0.0 ? -1.0 : 1.0); vFib = normalize(g);
@@ -236,7 +249,7 @@ void main() {
   vec3 bg = texture(uScene, vUv).rgb; vec2 d = (vUv - uLens.xy) * vec2(uAspect, 1.0); float r = length(d), in_ = uLens.z <= 0.0 ? 1.0 : smoothstep(uLens.z, uLens.z - 0.004, r), ring = uLens.z <= 0.0 ? 0.0 : smoothstep(0.006, 0.0015, abs(r - uLens.z - 0.002));
   vec4 t = vec4(0.0); for (int i = 0; i < 4; i++) t += texture(uThick, vUv + (vec2(i & 1, i >> 1) - 0.5) * uTexel) * 0.25; t = max(t, 0.0);
   // attenuation per metre at diagnostic energies: water-like tissue 20, bone about 3 times that, air next to nothing
-  float mu = 17.0 * max(t.r - t.b * 0.86, 0.0) + 46.0 * t.g + 6.0 * t.a, dose = exp(-mu * uGain), v = pow(1.0 - dose, 1.55); v += 0.012 * (hash12(gl_FragCoord.xy) - 0.5) * (0.3 + v); vec3 film = mix(vec3(0.0035, 0.006, 0.011), vec3(0.86, 0.97, 1.05), sat(v));
+  float mu = 3.6 * max(t.r - t.b * 0.90, 0.0) + 44.0 * t.g + 2.6 * t.a, dose = exp(-mu * uGain), v = pow(1.0 - dose, 1.35); v += 0.012 * (hash12(gl_FragCoord.xy) - 0.5) * (0.3 + v); vec3 film = mix(vec3(0.0035, 0.006, 0.011), vec3(0.86, 0.97, 1.05), sat(v));
   frag = vec4(mix(mix(bg, film, in_), vec3(0.75, 0.85, 0.9), ring), 1.0);
 }`;
 
@@ -252,10 +265,14 @@ void main() {
   float dep = texture(uDepthV, q).r * 255.0 * 0.0008 - 0.02; if (dep < 0.0) discard;
   vec3 e = 0.5 / vec3(textureSize(uId, 0)), t = vec3(0.0); for (int i = 0; i < 4; i++) t += texture(uTissue, q + (vec3(i & 1, i >> 1, (i & 1) ^ (i >> 1)) - 0.5) * e).rgb * 0.25;
   int id = int(texture(uId, q).r * 255.0 + 0.5); float grain = fbm(vPos * 420.0), streak = fbm(vPos * vec3(160.0, 900.0, 160.0));
-  vec3 c = vec3(0.80, 0.62, 0.30) * (0.80 + 0.36 * grain);                                       // fat
-  c = mix(c, vec3(0.42, 0.095, 0.075) * (0.72 + 0.5 * streak), smoothstep(0.38, 0.55, t.b));
-  vec3 o = id == 255 ? vec3(0.17, 0.02, 0.025) : id > 1 && id - 2 < PARTS ? uPartCol[id - 2].rgb * (0.80 + 0.36 * grain) : c; c = mix(c, o, id == 255 ? 1.0 : smoothstep(0.35, 0.55, t.g));
-  float b = smoothstep(0.34, 0.5, t.r), core = smoothstep(0.86, 0.99, t.r); c = mix(c, mix(vec3(0.82, 0.76, 0.62), vec3(0.60, 0.32, 0.22) * (0.7 + 0.5 * grain), core * 0.6), b);
+  vec3 c = vec3(0.86, 0.74, 0.46) * (0.86 + 0.24 * grain);                                       // fat
+  c = mix(c, vec3(0.60, 0.26, 0.21) * (0.80 + 0.36 * streak), smoothstep(0.38, 0.55, t.b));
+  vec3 o = id == 255 ? vec3(0.36, 0.10, 0.10) : id > 1 && id - 2 < PARTS ? mix(uPartCol[id - 2].rgb, vec3(0.8, 0.7, 0.62), 0.22) * (0.86 + 0.24 * grain) : c; c = mix(c, o, id == 255 ? 1.0 : smoothstep(0.35, 0.55, t.g));
+  float b = smoothstep(0.34, 0.5, t.r), core = smoothstep(0.86, 0.99, t.r); c = mix(c, mix(vec3(0.90, 0.88, 0.80), vec3(0.74, 0.58, 0.46) * (0.8 + 0.3 * grain), core * 0.6), b);
   vec3 skin = mix(vec3(0.74, 0.46, 0.36), vec3(0.20, 0.10, 0.065), uTone); c = mix(skin, c, smoothstep(0.0012, 0.0026, dep));
   frag = vec4(c * (uKeyCol * 0.30 + uAvgIrr * 0.85) / PI, 1.0);
 }`;
+// The rest of the body during a cross-section: a clear shell that shows where the plane is.
+export const SHELL_FS = `
+in vec3 vPos, vN, vRest; uniform vec3 uEye, uAvgIrr; uniform vec4 uCut; out vec4 frag;
+void main() { vec3 V = normalize(uEye - vPos), n = normalize(vN); float f = pow(1.0 - abs(dot(n, V)), 2.2), near = exp(-abs(dot(vec4(vRest, 1.0), uCut)) * 130.0), a = 0.02 + 0.34 * f; frag = vec4(mix(vec3(0.55, 0.78, 0.95), vec3(1.0, 0.93, 0.8), near) * uAvgIrr * (0.012 + 0.20 * f + 0.06 * near), a); }`;

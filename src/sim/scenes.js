@@ -1,6 +1,6 @@
 // Scene definitions. Shared by the worker (builds the simulation) and the UI (lists them).
 //
-// build(k) returns { sheets, colliders, props, animate }.
+// build(person) returns { sheets, colliders, props, animate }.
 //   sheets    rect / disc patches of cloth with a rest shape and a placement function
 //   colliders shapes the solver sees and the renderer draws (ghost: true = draw only)
 //   animate   drives pin groups 1..7 and kinematic colliders over time
@@ -387,6 +387,84 @@ export const SCENES = [
       colliders: [cylinder(0.36, 0.015, 0.01, [0, 0.72, 0]), cylinder(0.035, 0.34, 0.01, [0, 0.37, 0]), cylinder(0.2, 0.014, 0.01, [0, 0.016, 0])],
       water: { d: 0.0135, budget: 2600, reach: 1.4, emitters: [{ pos: [0.02, 1.06, 0.0], dir: [0.25, -0.968, 0.06], r: 0.013, speed: 0.9, spread: 0.05, on: [1.5, 5.2] }] },
     }),
+  },
+  // ------------------------------------------------------------- people
+  // person: who stands in the scene; `set` fills in the settings of the Body tab.
+  {
+    id: 'living', name: 'Living person', dry: true, note: 'Heart, lungs, nerves, muscles and body heat work together. Push, pinch or startle the person and watch the monitor.',
+    fabric: 'jersey', env: 'gallery', cam: { az: 20, el: 4, dist: 3.5, target: [0, 0.95, 0] }, size: 1, tool: 'push',
+    person: { activity: 'stand' }, set: { bodySex: 'm', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c' },
+    build: () => ({ sheets: [], colliders: [] }),
+  },
+  {
+    id: 'treadmill', name: 'Treadmill run', dry: true, note: 'Pulse, breath, blood pressure and sweat climb with the pace. Change it under Body.',
+    fabric: 'jersey', env: 'studio', cam: { az: 58, el: 6, dist: 3.9, target: [0, 1.0, 0] }, size: 1, tool: 'grab',
+    person: { activity: 'walk', surface: 0.16 }, set: { bodySex: 'f', skinTone: 0.42, hairColor: '#1d120c', eyeColor: '#4b3320', wearColor: '#a8324a', bodyPace: 9.5 },
+    build: () => {
+      const slats = Array.from({ length: 9 }, (_, i) => box(0.26, 0.0012, 0.006, 0.001, [0, 0.1606, 0], { mat: 'plaster', ghost: true, slat: { at: (i / 9) * 1.62, span: 1.62, z: 0 } })), post = (x) => cylinder(0.022, 0.56, 0.006, [x, 0.72, 0.98], { mat: 'steel', ghost: true });
+      return { sheets: [], colliders: [box(0.27, 0.08, 0.84, 0.02, [0, 0.08, 0], { mat: 'lacquer', belt: true }), ...[-1, 1].map((s) => box(0.045, 0.07, 0.95, 0.02, [s * 0.32, 0.07, 0], { mat: 'steel' })), box(0.36, 0.09, 0.12, 0.03, [0, 0.09, 0.93], { mat: 'steel' }), post(-0.33), post(0.33), box(0.36, 0.09, 0.02, 0.012, [0, 1.3, 0.98], { mat: 'lacquer', ghost: true, quat: axis(1, 0, 0, -0.5) }), ...slats] };
+    },
+  },
+  {
+    id: 'workout', name: 'Workout', dry: true, note: 'Jumping jacks until the muscles tire. The body rests, recovers and starts again.',
+    fabric: 'jersey', env: 'day', cam: { az: 24, el: 5, dist: 4.1, target: [0, 1.0, 0] }, size: 1, tool: 'grab',
+    person: { activity: 'jacks' }, set: { bodySex: 'm', skinTone: 0.8, hairColor: '#0e0b0a', eyeColor: '#3a2416', wearColor: '#2f5d50' },
+    build: () => ({ sheets: [], colliders: [] }),
+  },
+  {
+    id: 'explorer', name: 'Anatomy explorer', dry: true, note: 'Drag the Layers slider from skin to skeleton. Click a structure with the Inspect tool to learn what it does.',
+    fabric: 'jersey', env: 'studio', cam: { az: 16, el: 3, dist: 3.4, target: [0, 0.95, 0] }, size: 1, tool: 'inspect',
+    person: { activity: 'stand' }, set: { bodySex: 'm', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c', peel: 1 },
+    build: () => ({ sheets: [], colliders: [] }),
+  },
+  {
+    id: 'heart', name: 'Heart and lungs', dry: true, note: 'The chest at work: every beat and breath comes from the living model. Startle the person to make the heart race.',
+    fabric: 'jersey', env: 'gallery', cam: { az: 12, el: 3, dist: 1.05, target: [0, 1.25, 0.03] }, size: 1, tool: 'inspect',
+    person: { activity: 'stand' }, set: { bodySex: 'm', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c', peel: 3, showBones: false },
+    build: () => ({ sheets: [], colliders: [] }),
+  },
+  {
+    id: 'xray', name: 'X-ray run', dry: true, note: 'The skeleton in motion, seen through the body. Switch to the lens under Body to look inside only where you point.',
+    fabric: 'jersey', env: 'studio', cam: { az: 72, el: 3, dist: 3.6, target: [0, 0.95, 0] }, size: 1, tool: 'grab',
+    person: { activity: 'walk' }, set: { bodySex: 'm', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c', bodyPace: 9, xray: '1' },
+    build: () => ({ sheets: [], colliders: [] }),
+  },
+  {
+    id: 'scan', name: 'Body scan', dry: true, note: 'A slice through the whole body, as in a scanner. Move it with the Slice slider and change its direction under Body.',
+    fabric: 'jersey', env: 'studio', cam: { az: 22, el: 12, dist: 3.5, target: [0, 0.92, 0] }, size: 1, tool: 'grab',
+    person: { activity: 'stand', frozen: true }, set: { bodySex: 'f', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c', section: 'coronal', cut: 0.5 },
+    build: () => ({ sheets: [], colliders: [] }),
+  },
+  {
+    id: 'blanket', name: 'Asleep under a blanket', note: 'Slow heart, slow breath, slow brain waves. The blanket rises and falls with the chest and keeps the body warm.',
+    fabric: 'wool', color: '#8a5a44', env: 'window', cam: { az: 48, el: 24, dist: 3.1, target: [0, 0.55, 0.05] }, size: 1.5, tool: 'grab',
+    person: { activity: 'sleep', surface: 0.42 }, set: { bodySex: 'f', skinTone: 0.2, hairColor: '#5a3a22', eyeColor: '#4d6b4a', wearColor: '#6f7f92', airTemp: 19 }, params: { friction: 0.8 },
+    build: () => ({
+      sheets: [{ kind: 'rect', w: 1.5, h: 1.62, map: flat(0.86, 0, 0.36) }],
+      colliders: [box(0.56, 0.12, 1.08, 0.05, [0, 0.30, 0], { mat: 'linen', soft: 0.35, friction: 2 }), box(0.6, 0.09, 1.12, 0.01, [0, 0.09, 0], { mat: 'walnut' }), box(0.33, 0.05, 0.2, 0.045, [0, 0.462, -0.80], { mat: 'linen', soft: 0.2, friction: 2 })],
+    }),
+  },
+  {
+    id: 'cape', name: 'Cape in the wind', note: 'A cape hangs from the shoulders and moves with the body. Cut it, or make the person run.',
+    fabric: 'satin', color: '#9c1626', env: 'sunset', cam: { az: 128, el: 4, dist: 3.9, target: [0, 0.98, -0.2] }, size: 1.3, tool: 'knife', wind: { speed: 5, dir: 90, gust: 0.8, turb: 0.8 },
+    person: { activity: 'stand', follow: { 1: 'chest' } }, set: { bodySex: 'm', skinTone: 0.3, hairColor: '#17100c', eyeColor: '#4b3320', wearColor: '#20242c' },
+    build: (person) => {
+      const W = 1.35, H = 1.3, n = 33, A = (i) => PI * (0.30 + (1.4 * i) / (n - 1)), ring = person ? person.collar(Array.from({ length: n }, (_, i) => A(i))) : Array.from({ length: n }, (_, i) => [sin(A(i)) * 0.09, 1.5, cos(A(i)) * 0.09]);
+      const top = (u) => { const x = min((u / W) * (n - 1), n - 1.0001), i = floor(x), f = x - i; return [0, 1, 2].map((k) => ring[i][k] * (1 - f) + ring[i + 1][k] * f); };
+      return { sheets: [{ kind: 'rect', w: W, h: H, pin: (u, v) => (v < 1e-4 ? 1 : -1), map: (u, v) => { const p = top(u), a = A((u / W) * (n - 1)), out = min(v * 0.85, 0.27); return [p[0] + sin(a) * out, p[1] + 0.004 - (v < 0.32 ? v * 0.5 : 0.16 + (v - 0.32) * 0.97), p[2] + cos(a) * out]; } }], groups: { 1: { pos: [0, 0, 0], quat: ID } }, colliders: [] };
+    },
+  },
+  {
+    id: 'landing', name: 'Soft landing', dry: true, note: 'A limp body drops onto a thick mat, comes round and gets back up. Use Go limp under Body to do it again.',
+    fabric: 'jersey', env: 'day', cam: { az: 34, el: 13, dist: 4.6, target: [0, 0.8, 0] }, size: 1, tool: 'grab',
+    person: { activity: 'stand', surface: 0.3, drop: { y: 1.75, tilt: -1.25, turn: 0.35, wake: 2.4 } }, set: { bodySex: 'm', skinTone: 0.6, hairColor: '#120d0a', eyeColor: '#3a2416', wearColor: '#7a5a1e' },
+    build: () => ({ sheets: [], colliders: [box(1.35, 0.15, 1.35, 0.05, [0, 0.15, 0], { mat: 'linen', soft: 0.12 })] }),
+  },
+  {
+    id: 'dodge', name: 'Ball game', dry: true, note: 'Light balls bounce off the body. The person flinches, looks and keeps their balance. Throw more yourself.',
+    fabric: 'jersey', env: 'day', cam: { az: 28, el: 6, dist: 4.0, target: [0, 0.95, 0] }, size: 1, tool: 'ball',
+    person: { activity: 'stand' }, set: { bodySex: 'f', skinTone: 0.12, hairColor: '#8a5a2c', eyeColor: '#5b7f95', wearColor: '#3a5f8a' }, ball: { ballSize: 0.105, ballMass: 0.4, ballSpeed: 6 },
+    build: () => ({ sheets: [], colliders: [], shots: [[1.2, 0.2, 1.25], [2.6, -0.5, 1.0], [4.2, 0.6, 1.3], [5.8, 0.0, 0.7]].map(([t, x, y], i) => ({ t, r: 0.105, mass: 0.4, pos: [x * 2, 1.3, 2.4], vel: [-x * 2 / 0.48, (y - 1.3) / 0.48 + 4.9 * 0.48, -5], mat: ['lacquer', 'brass', 'porcelain', 'steel'][i] })) }),
   },
 ];
 

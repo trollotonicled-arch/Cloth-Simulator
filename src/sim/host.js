@@ -3,7 +3,7 @@ import { ClothSim, SHEET_STRIDE } from './cloth.js';
 
 export function createHost(post) {
   let sim = null, ready = null, sentTopo = -1, pinsDirty = true, wasWet = true, seq = 0, hits = 0;
-  const pool = [], waterPool = [];
+  const pool = [], waterPool = []; let bodyWas = false;
 
   const topology = () => {
     const { nv, nt } = sim, nb = sim.x.getNBE();
@@ -42,14 +42,17 @@ export function createHost(post) {
     sim.colliders.forEach((c, i) => { tr.set(c.pos, i * 7); tr.set(c.quat, i * 7 + 3); });
     msg.tr = tr;
     msg.undo = sim.undoStack.length;
+    if (sim.person) msg.body = sim.person.frame(transfer); else if (bodyWas) msg.body = null;
+    bodyWas = !!sim.person;
     post(msg, transfer);
   };
   const describe = () => sim.colliders.map(({ type, dims, pos, quat, mat, sdf, scale, ball, face }) => ({ type, dims, pos, quat, mat, sdf, scale, ball, face }));
 
   const commands = {
-    params: (m) => sim.setParams(m.params),
+    params: (m) => { if (m.body) sim.setBody(m.body); sim.setParams(m.params); },
+    bodyData: (m) => { sim.people[m.d.sex] = m.d; }, body: (m) => sim.person?.act(m),
     load(m) {
-      if (m.params) sim.setParams(m.params);
+      sim.person = null; if (m.body) sim.setBody(m.body); if (m.params) sim.setParams(m.params);
       sim.load(m.scene, m.res, m.detail || 1); sentTopo = -1; sim.collidersDirty = true; wasWet = true;
       // give the scene a head start, so that it opens mid-motion
       const t = performance.now(), warm = m.warm || 0;
@@ -61,6 +64,8 @@ export function createHost(post) {
     tick(m) {
       if (m.buf) pool.push(m.buf);
       if (m.wbuf) waterPool.push(m.wbuf);
+      if (m.bbuf && sim.person) sim.person.pool.push(m.bbuf);
+      if (m.viewer && sim.person) sim.person.human.viewer = m.viewer;
       const t = performance.now();
       for (let i = 0; i < m.steps; i++) sim.step(m.dt);
       if (m.steps || m.force) { sim.x.computeFrame(); frame(performance.now() - t, m.steps); }

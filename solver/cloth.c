@@ -27,7 +27,7 @@
 #define HASHBITS 16
 #define HASHN (1 << HASHBITS)
 #define EHASHN (1 << 20)
-#define MAXCOL 16
+#define MAXCOL 48
 #define MAXGRAB 4096
 #define MAXGROUP 8
 #define MAXSDF (112 * 144 * 112)
@@ -211,6 +211,19 @@ EXPORT(getMaxT) int getMaxT(void) { return MAXT; }
 EXPORT(getMaxSDF) int getMaxSDF(void) { return MAXSDF; }
 EXPORT(setCounts) void setCounts(int v, int t) { nV = v; nT = t; }
 EXPORT(setMarks) void setMarks(int m) { nMark = m; }
+// A person: capsules (CO[k][28] set) that balls and water feel, and points on the skin that the cloth lies on.
+#define MAXSKIN 12288
+static vec4 SK0[MAXSKIN], SK1[MAXSKIN], SKN[MAXSKIN];      // positions at the start and end of the frame, normals
+static float HIT[MAXCOL][8];                               // impulse of balls on each capsule: sum of J, |J| p, |J|
+static int nSkin;
+EXPORT(ptrSK0) vec4 *ptrSK0(void) { return SK0; }
+EXPORT(ptrSK1) vec4 *ptrSK1(void) { return SK1; }
+EXPORT(ptrSKN) vec4 *ptrSKN(void) { return SKN; }
+EXPORT(ptrHIT) float *ptrHIT(void) { return &HIT[0][0]; }
+static int skTouch;
+EXPORT(getSkinTouch) int getSkinTouch(void) { return skTouch; }      // cloth points close to the skin
+EXPORT(getMaxSkin) int getMaxSkin(void) { return MAXSKIN; }
+EXPORT(setSkin) void setSkin(int n) { nSkin = n > MAXSKIN ? MAXSKIN : n; }
 EXPORT(setColliders) void setColliders(int n) { nCol = n > MAXCOL ? MAXCOL : n; }
 EXPORT(setTime) void setTime(float t) { simTime = t; frameNo = 0; statTorn = 0; }
 EXPORT(setSDF) void setSDF(int nx, int ny, int nz, float ox, float oy, float oz, float h) {
@@ -1095,7 +1108,7 @@ static void refreshContacts(float skin) {
   statContacts = 0;
   for (int k = 0; k < nCol; k++) {
     const float *c = CO[k];
-    if (c[25] < 0.5f) continue;
+    if (c[25] < 0.5f || c[28] > 0.5f) continue;
     float R = cRad[k] + skin, R2 = R * R;
     vec3 cp = v3(cPos[k][0], cPos[k][1], cPos[k][2]);
     v128_t cpv = wasm_f32x4_make(cp.x, cp.y, cp.z, 0);
@@ -1130,6 +1143,63 @@ static void refreshContacts(float skin) {
   }
 }
 
+// The skin as a smooth surface: a weighted plane through the nearest skin points, found with a grid.
+#define SKCELL 0.028f
+#define SKGRID 262144
+static int skStart[SKGRID + 1], skItem[MAXSKIN], skN[3];
+static float skLo[3];
+static vec4 SKP[MAXV], SKM[MAXV];      // plane n, w at the last refresh; surface motion per frame, w = 1 when in use
+static float skAt;                    // moment of the last refresh, 0..1 of the frame
+
+static void skinGrid(void) {
+  float hi[3] = {-1e9f, -1e9f, -1e9f}; skLo[0] = skLo[1] = skLo[2] = 1e9f;
+  for (int i = 0; i < nSkin; i++) { const float *p = &SK1[i].x; for (int a = 0; a < 3; a++) { skLo[a] = f_min(skLo[a], p[a]); hi[a] = f_max(hi[a], p[a]); } }
+  for (int a = 0; a < 3; a++) { skN[a] = (int)((hi[a] - skLo[a]) / SKCELL) + 1; if (skN[a] > 120) skN[a] = 120; }
+  while (skN[0] * skN[1] * skN[2] > SKGRID) { int m = skN[0] > skN[1] ? 0 : 1; if (skN[2] > skN[m]) m = 2; skN[m]--; }
+  int cells = skN[0] * skN[1] * skN[2];
+  for (int i = 0; i <= cells; i++) skStart[i] = 0;
+  #define SKC(p) ({ int q_[3]; const float *f_ = &(p).x; for (int a = 0; a < 3; a++) { q_[a] = (int)((f_[a] - skLo[a]) / SKCELL); if (q_[a] < 0) q_[a] = 0; if (q_[a] >= skN[a]) q_[a] = skN[a] - 1; } (q_[2] * skN[1] + q_[1]) * skN[0] + q_[0]; })
+  for (int i = 0; i < nSkin; i++) skStart[SKC(SK1[i]) + 1]++;
+  for (int i = 0; i < cells; i++) skStart[i + 1] += skStart[i];
+  for (int i = nSkin - 1; i >= 0; i--) { int c = SKC(SK1[i]); skItem[--skStart[c + 1]] = i; }
+  for (int i = 0; i < cells; i++) skStart[i] = skStart[i + 1];
+  skStart[cells] = nSkin;
+}
+
+static void refreshSkin(float f, float reach) {
+  skAt = f; skTouch = 0;
+  const float R2 = 0.040f * 0.040f;
+  for (int i = 0; i < nV; i++) {
+    SKM[i].w = 0;
+    if (P[i].w == 0) continue;
+    int q[3]; const float *x = &P[i].x; int out = 0;
+    for (int a = 0; a < 3; a++) { float t = (x[a] - skLo[a]) / SKCELL; if (t < -1.4f || t > skN[a] + 1.4f) { out = 1; break; } q[a] = (int)(t + 2.0f) - 2; }
+    if (out) continue;
+    int best = -1; float bd = R2;
+    for (int cz = q[2] - 1; cz <= q[2] + 1; cz++) { if (cz < 0 || cz >= skN[2]) continue; for (int cy = q[1] - 1; cy <= q[1] + 1; cy++) { if (cy < 0 || cy >= skN[1]) continue; for (int cx = q[0] - 1; cx <= q[0] + 1; cx++) { if (cx < 0 || cx >= skN[0]) continue;
+      int c = (cz * skN[1] + cy) * skN[0] + cx;
+      for (int e = skStart[c]; e < skStart[c + 1]; e++) { int j = skItem[e]; float dx = x[0] - SK1[j].x, dy = x[1] - SK1[j].y, dz = x[2] - SK1[j].z, d2 = dx * dx + dy * dy + dz * dz; if (d2 < bd) { bd = d2; best = j; } }
+    } } }
+    if (best < 0) continue;
+    vec3 n = v3(0, 0, 0), p = v3(0, 0, 0), m = v3(0, 0, 0); float sw = 0, B2 = f_min(R2, 4.0f * bd + 0.018f * 0.018f);
+    for (int cz = q[2] - 1; cz <= q[2] + 1; cz++) { if (cz < 0 || cz >= skN[2]) continue; for (int cy = q[1] - 1; cy <= q[1] + 1; cy++) { if (cy < 0 || cy >= skN[1]) continue; for (int cx = q[0] - 1; cx <= q[0] + 1; cx++) { if (cx < 0 || cx >= skN[0]) continue;
+      int c = (cz * skN[1] + cy) * skN[0] + cx;
+      for (int e = skStart[c]; e < skStart[c + 1]; e++) {
+        int j = skItem[e]; float dx = x[0] - SK1[j].x, dy = x[1] - SK1[j].y, dz = x[2] - SK1[j].z, d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > B2 || SKN[j].x * SKN[best].x + SKN[j].y * SKN[best].y + SKN[j].z * SKN[best].z < 0.2f) continue;
+        float w = 1.0f - d2 / B2; w *= w; sw += w;
+        n.x += w * SKN[j].x; n.y += w * SKN[j].y; n.z += w * SKN[j].z; p.x += w * SK1[j].x; p.y += w * SK1[j].y; p.z += w * SK1[j].z;
+        m.x += w * (SK1[j].x - SK0[j].x); m.y += w * (SK1[j].y - SK0[j].y); m.z += w * (SK1[j].z - SK0[j].z);
+      }
+    } } }
+    if (sw < 1e-6f) continue;
+    float k = 1.0f / sw, l = 1.0f / (len3(n) + 1e-9f); n = mul3(n, l); p = mul3(p, k); m = mul3(m, k);
+    float w = d3(n, p) - d3(n, m) * (1.0f - f), d = d3(n, v3(x[0], x[1], x[2])) - w;
+    if (d > reach || d < -0.05f) continue;
+    SKP[i].x = n.x; SKP[i].y = n.y; SKP[i].z = n.z; SKP[i].w = w; SKM[i].x = m.x; SKM[i].y = m.y; SKM[i].z = m.z; SKM[i].w = 1; skTouch++;
+  }
+}
+
 INLINE void friction(int i, vec3 n, vec3 sv, float depth, float mu) {
   // Coulomb friction on the displacement of this substep, relative to the surface
   vec3 d = v3(P[i].x - Q[i].x - sv.x, P[i].y - Q[i].y - sv.y, P[i].z - Q[i].z - sv.z);
@@ -1142,7 +1212,7 @@ INLINE void friction(int i, vec3 n, vec3 sv, float depth, float mu) {
   P[i].x -= d.x * s; P[i].y -= d.y * s; P[i].z -= d.z * s;
 }
 
-static void solveContacts(float dt) {
+static void solveContacts(float dt, float f, float df) {
   float th = PR[PR_THICK];
   float mu = PR[PR_FRICTION], muF = PR[PR_FLOORFRIC];
   int fl = PR[PR_FLOOR] > 0.5f;
@@ -1164,6 +1234,11 @@ static void solveContacts(float dt) {
           cImp[k][0] += n.x * d * m; cImp[k][1] += n.y * d * m; cImp[k][2] += n.z * d * m;
         }
       }
+    }
+    if (nSkin && SKM[i].w > 0) {
+      vec3 n = v3(SKP[i].x, SKP[i].y, SKP[i].z), m = v3(SKM[i].x, SKM[i].y, SKM[i].z);
+      float d = n.x * P[i].x + n.y * P[i].y + n.z * P[i].z - SKP[i].w - d3(n, m) * (f - skAt) - th;
+      if (d < 0) { float c = f_max(d, -0.006f); P[i].x -= n.x * c; P[i].y -= n.y * c; P[i].z -= n.z * c; friction(i, n, mul3(m, df), -c, mu); }
     }
     if (fl && P[i].y < fy) {
       float d = fy - P[i].y;
@@ -1196,7 +1271,7 @@ static void stepBalls(float dt) {
     }
     for (int q = 0; q < nCol; q++) {
       if (q == k || CO[q][25] < 0.5f) continue;
-      int dyn = CO[q][20] > 0.5f;
+      int dyn = CO[q][20] > 0.5f, body = CO[q][28] > 0.5f;
       if (dyn && q < k) continue;
       vec3 rel = v3(cPos[k][0] - cPos[q][0], cPos[k][1] - cPos[q][1], cPos[k][2] - cPos[q][2]);
       if (len3(rel) > cRad[q] + r) continue;
@@ -1211,7 +1286,9 @@ static void stepBalls(float dt) {
       vec3 rv = v3(c[22] - (dyn ? CO[q][22] : cVel[q][0]), c[23] - (dyn ? CO[q][23] : cVel[q][1]), c[24] - (dyn ? CO[q][24] : cVel[q][2]));
       float vn = d3(rv, n);
       if (vn < 0) {
-        float j = -(1.0f + (vn < -0.4f ? 0.4f : 0.0f)) * vn / ws;
+        // a limb gives way: it answers with its own mass and little bounce
+        float j = body ? -(vn < -0.4f ? 1.15f : 1.0f) * vn / (wa + 1.0f / f_max(CO[q][21], 0.5f)) : -(1.0f + (vn < -0.4f ? 0.4f : 0.0f)) * vn / ws;
+        if (body) { float *h = HIT[q]; h[0] -= n.x * j; h[1] -= n.y * j; h[2] -= n.z * j; h[3] += j * (cPos[k][0] - n.x * r); h[4] += j * (cPos[k][1] - n.y * r); h[5] += j * (cPos[k][2] - n.z * r); h[6] += j; }
         c[22] += n.x * j * wa; c[23] += n.y * j * wa; c[24] += n.z * j * wa;
         if (dyn) { CO[q][22] -= n.x * j * wb; CO[q][23] -= n.y * j * wb; CO[q][24] -= n.z * j * wb; }
       }
@@ -2002,6 +2079,8 @@ EXPORT(step) int step(float dt) {
   }
   int wet = WP[WP_SPACING] > 0, wEvery = sub <= 4 ? 2 : sub <= 6 ? 3 : 4;
   for (int e = 0, on = nF; e < MAXEMIT; e++) { if (EMT[e][0] > 0.5f) on = 1; if (e == MAXEMIT - 1 && !on && !wetCloth) wet = 0; }
+  for (int k = 0; k < nCol; k++) for (int a = 0; a < 8; a++) HIT[k][a] = 0;
+  if (nSkin && nV) skinGrid();
   updatePlastic();
   computeWind();
   if (wet) wick(dt);
@@ -2024,13 +2103,14 @@ EXPORT(step) int step(float dt) {
       solvePairs();
     }
     if ((s & 1) == 0) refreshContacts(thick + 0.03f);
+    if (nSkin && s % (sub / 3 + 1) == 0) refreshSkin((float)(s + 1) / sub, thick + 0.03f);
     if (wet) {
       if (s % wEvery == 0) waterRefresh(h, wEvery);
       waterDensity(h);
       solveWaterCloth(h);
       waterSolids(h);
     }
-    solveContacts(h);
+    solveContacts(h, (float)(s + 1) / sub, 1.0f / sub);
     if (wet) { waterVelocities(h); if (s % wEvery == wEvery - 1 || s == sub - 1) waterViscosity(h * wEvery); }
     v128_t ih = vsplat(1.0f / h);
     for (int i = 0; i < nV; i++) {

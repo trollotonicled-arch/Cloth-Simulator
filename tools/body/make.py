@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); B = PP.BONES.index; NB = len(
 # name: (class, id group for the simulation, triangle budget). Classes: 0 bone, 1 organ, 2 muscle, 3 vessel, 4 nerve
 TABLE = {}
 def both(n, *a): TABLE[n + '_l'] = a; TABLE[n + '_r'] = a
-for n, t in (('skull', 7000), ('mandible', 1100), ('teeth', 2600), ('spine_cervical', 2600), ('spine_thoracic', 4600), ('spine_lumbar', 2800), ('sternum', 700), ('pelvis', 2600)): TABLE[n] = (0, t)
+for n, t in (('skull', 7000), ('mandible', 1100), ('teeth', 2600), ('spine_cervical', 2600), ('spine_thoracic', 4600), ('spine_lumbar', 2800), ('sternum', 700), ('pelvis', 2600), ('rib_cartilage', 3600)): TABLE[n] = (0, t)
 for n, t in (('ribs', 4200), ('clavicle', 300), ('scapula', 1000), ('humerus', 700), ('forearm', 400), ('hand', 1900), ('femur', 700), ('patella', 200), ('lower_leg', 600), ('foot', 2200)): both(n, 0, t)
 for n, t in (('brain', 8000), ('cerebellum', 1200), ('brainstem', 500), ('spinal_cord', 300), ('heart', 4200), ('liver', 2600), ('stomach', 400), ('spleen', 400), ('pancreas', 700), ('gallbladder', 260), ('small_intestine', 2248), ('colon', 2028), ('bladder', 300),
              ('esophagus', 300), ('trachea', 500), ('bronchi', 700), ('larynx', 1500), ('pharynx', 900), ('thymus', 260), ('appendix', 160), ('diaphragm', 1500), ('tongue', 500), ('salivary_glands', 300)): TABLE[n] = (1, t)
@@ -42,12 +42,35 @@ def anatomy():
     return dict(_anatomy)
 
 
+def bars(V, F):
+    """The source shows the rib cartilage as pointed wedges. Each one becomes a rounded bar along the same line."""
+    rng = np.random.default_rng(3); _, l = pieces(V, F); out, tri, base = [], [], 0; n, m = 9, 12
+    for i in range(l.max() + 1):
+        f = F[l[F[:, 0]] == i]; a, b, c = V[f[:, 0]], V[f[:, 1]], V[f[:, 2]]; area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        if area.sum() < 2e-5: continue
+        k = rng.choice(len(f), 1500, p=area / area.sum()); u, v = rng.random((2, 1500)); w = u + v > 1; u[w], v[w] = 1 - u[w], 1 - v[w]; P = a[k] + (b - a)[k] * u[:, None] + (c - a)[k] * v[:, None]
+        mid = P.mean(0); ax = np.linalg.svd(P - mid, full_matrices=False)[2][0]; t = (P - mid) @ ax; lo, hi = np.percentile(t, [1, 99]); q = np.linspace(lo, hi, n); h = (hi - lo) / n
+        if hi - lo < 0.012: continue
+        L = np.array([P[np.abs(t - x) < h].mean(0) for x in q]); L[1:-1] = (L[:-2] + 2 * L[1:-1] + L[2:]) / 4; T = np.gradient(L, axis=0); T /= np.linalg.norm(T, axis=1)[:, None]
+        Z = np.array([mid[0] * 2.0, 0, 0.12]); Z = Z / np.linalg.norm(Z) - T * (T @ (Z / np.linalg.norm(Z)))[:, None]; Z /= np.linalg.norm(Z, axis=1)[:, None]; Y = np.cross(T, Z); g = np.linspace(0, 2 * np.pi, m, endpoint=False); s = np.sin(np.linspace(0.35, np.pi - 0.35, n)) ** 0.35
+        R = [L[j] + s[j] * (0.0072 * np.cos(g)[:, None] * Y[j] + 0.0046 * np.sin(g)[:, None] * Z[j]) for j in range(n)]; out += [np.concatenate(R), L[:1] - T[:1] * 0.002, L[-1:] + T[-1:] * 0.002]
+        for j in range(n - 1):
+            for e in range(m): p, r = base + j * m + e, base + j * m + (e + 1) % m; tri += [[p, r, p + m], [r, r + m, p + m]]
+        for e in range(m): tri += [[base + n * m, base + (e + 1) % m, base + e], [base + n * m + 1, base + (n - 1) * m + e, base + (n - 1) * m + (e + 1) % m]]
+        base += n * m + 2
+    V, F = np.concatenate(out), np.array(tri); a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    return V, F if (a * np.cross(b, c)).sum() > 0 else F[:, ::-1]
+
+
 def source():
     m = json.load(open(ANAT + '.json')); b = open(ANAT + '.bin', 'rb').read(); A = {}
     for q in m:
         if q['name'] != 'skin' and q['name'] not in TABLE: continue
         V = np.frombuffer(b, np.float32, q['nv'] * 3, q['p']).reshape(-1, 3).astype(float); F = np.frombuffer(b, np.uint32, q['nt'] * 3, q['i']).reshape(-1, 3).astype(int); A[q['name']] = (V, F) if q['name'][:4] in ('hand', 'foot') else vol.weld(V, F)
-    return A
+    # the source files the rib cartilage under the larynx: tell them apart by height
+    V, F = A['larynx']; _, l = pieces(V, F); low = np.array([V[l == i][:, 1].mean() for i in range(l.max() + 1)])[l] < A['sternum'][0][:, 1].max() + 0.012
+    def keep(m): t = F[m[F].all(1)]; u, i = np.unique(t, return_inverse=True); return V[u], i.reshape(-1, 3)
+    A['rib_cartilage'] = bars(*keep(low)); A['larynx'] = keep(~low); print('rib cartilage', len(A['rib_cartilage'][1]), 'larynx', len(A['larynx'][1])); return A
 
 
 def quads(f): return np.concatenate([f[:, [0, 1, 2]], f[:, [0, 2, 3]]])
@@ -138,8 +161,8 @@ def carry(name, V, F, skin, SW, head):
             W[l == i, B(best)] = 1
         return W
     trunk = [B(b) for b in ('root', 'spine05', 'spine04', 'spine03', 'spine02', 'spine01', 'neck01', 'neck02', 'neck03', 'head')]
-    if KLASS[name] == 0 or KLASS[name] == 1 or base in ('aorta', 'vena_cava_inferior', 'vena_cava_superior', 'pulmonary_vessels', 'coronary_arteries'):
-        at = np.array([head[0][b][1] for b in trunk]); P = mean[l] if KLASS[name] == 0 else V; y = P[:, 1]
+    if KLASS[name] <= 1 or base in ('aorta', 'vena_cava_inferior', 'vena_cava_superior', 'pulmonary_vessels', 'coronary_arteries'):
+        at = np.array([head[0][b][1] for b in trunk]); P = mean[l] if KLASS[name] == 0 and base != 'rib_cartilage' else V; y = P[:, 1]
         if base in ('ribs',): y = np.clip(y + (np.array([V[l == i][np.argmin(V[l == i][:, 2])][1] for i in range(n)])[l] - y) * 0.5, at[3], at[5])
         for k in range(len(trunk)):      # tent functions between neighbouring joints
             c = [(at[k] + (at[k + 1] if k + 1 < len(at) else at[k] + .2)) / 2 for k in range(len(at))]; W[:, trunk[k]] = np.interp(y, c, np.eye(len(c))[k])

@@ -26,9 +26,9 @@ def clothe(v, F, joint, arm, female):
     leg = knee - hip; L = np.linalg.norm(leg); down = ((x - hip[0]) * leg[0] + (y - hip[1]) * leg[1]) / L
     d = np.minimum(hip[1] + 0.088 * k - y, L * 0.42 - down)                      # shorts, cut square to the leg
     if female:                                                                    # and a tank top with a high round neck that reaches the shorts
-        neck = (np.hypot(x / 0.074, (y - sh[1] - 0.066) / 0.074) - 1) * 0.075; top = np.minimum(np.minimum(y - hip[1], neck), sh[0] - 0.012 + np.clip(sh[1] - 0.05 - y, 0, 0.1) * 1.2 - x + np.clip(sh[1] - 0.12 - y, 0, 1))
-        d = np.maximum(d, np.minimum(top, sh[1] + 0.06 - y))
-    d = np.minimum(d, (0.45 - arm) * 0.09); A = neighbours(F, len(v)); u = v.copy(); w = np.clip(d / 0.015 + 0.8, 0, 1)[:, None]
+        neck = np.hypot(x, np.minimum(y - sh[1] - 0.066, 0)) - 0.074; e = joint('lowerarm01.L') - sh; q = np.c_[x, y, z] - sh; t = np.clip(q @ e / (e @ e), 0, 1); hole = np.linalg.norm(q - t[:, None] * e, axis=1) - (0.056 - 0.011 * t)
+        side = sh[0] - 0.008 + np.clip(sh[1] - 0.05 - y, 0, 0.1) * 1.2 - x + np.clip(sh[1] - 0.12 - y, 0, 1); d = np.maximum(d, np.minimum.reduce([y - hip[1], neck, side, hole, sh[1] + 0.12 - y]))
+    d = np.where(x > sh[0] + 0.05, np.minimum(d, (0.45 - arm) * 0.09), d); A = neighbours(F, len(v)); u = v.copy(); w = np.clip(d / 0.015 + 0.8, 0, 1)[:, None]
     for _ in range(40): u = u + (A @ u - u) * 0.6 * w
     # smoothing shrinks: give the girth back, but not the small shapes the fabric spans
     N = normals(u, F); lift = np.einsum('ij,ij->i', v - u, N)

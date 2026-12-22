@@ -12,7 +12,9 @@ export class Skin {
     this.rest = d.pos.slice(); this.base = F(); this.last = F(); this.lastV = F(); this.off = F(); this.vel = F(); this.P = F(); this.N = F(); this.pale = F(1); this.red = F(1); this.press = F(1); this.fresh = true;
     // stiffness and damping per vertex; clothing holds what is under it
     this.k = F(1); this.c = F(1); this.soft = F(1);
-    for (let i = 0; i < n; i++) { const f = smooth(0.004, 0.055, d.flesh[i]) * (d.hem[i] > 0 ? 0.35 : 1), w = 2 * Math.PI * (15 - 9.6 * f); this.soft[i] = f; this.k[i] = w * w; this.c[i] = 2 * w * (0.34 + 0.1 * f); }
+    // the scalp under the hair does not wobble
+    const hair = d.cards.find((c) => /^hair/.test(c.name)), cells = new Set(), id = (P, o) => `${Math.round(P[o] / 0.02)},${Math.round(P[o + 1] / 0.02)},${Math.round(P[o + 2] / 0.02)}`; for (let o = 0; o < hair.pos.length; o += 3) for (const a of [-0.012, 0.012]) for (const b of [-0.012, 0.012]) for (const c of [-0.012, 0.012]) cells.add(id([hair.pos[o] + a, hair.pos[o + 1] + b, hair.pos[o + 2] + c], 0));
+    for (let i = 0; i < n; i++) { const f = cells.has(id(d.pos, i * 3)) ? 0 : smooth(0.004, 0.055, d.flesh[i]) * (d.hem[i] > 0 ? 0.35 : 1), w = 2 * Math.PI * (15 - 9.6 * f); this.soft[i] = f; this.k[i] = w * w; this.c[i] = 2 * w * (0.34 + 0.1 * f); }
     // neighbours in one flat list
     const set = Array.from({ length: n }, () => new Set()), { at, tri } = d; for (let t = 0; t < tri.length; t += 3) { const a = at[tri[t]], b = at[tri[t + 1]], c = at[tri[t + 2]]; set[a].add(b).add(c); set[b].add(a).add(c); set[c].add(a).add(b); }
     this.start = new Uint32Array(n + 1); set.forEach((s, i) => { this.start[i + 1] = this.start[i] + s.size; }); this.next = new Uint16Array(this.start[n]); set.forEach((s, i) => { let o = this.start[i]; for (const j of s) this.next[o++] = j; });

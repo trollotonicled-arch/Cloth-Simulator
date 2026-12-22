@@ -169,6 +169,7 @@ let saver = null;      // the claude.ai download service, when the page is serve
 globalThis.claude?.use?.('downloads').then((d) => { saver = d; }).catch(() => {});
 async function saveBlob(blob, filename) {
   if (saver) { try { await saver.save({ filename, data: blob }); } catch (e) { hint(e?.code === 'declined' ? 'Not saved.' : 'Saving is not available here.'); } return; }
+  if (globalThis.claude?.use) { hint('Saving is not available in this view.'); return; }
   const a = h('a', { href: URL.createObjectURL(blob), download: filename }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 20000);
 }
 const fileName = (ext) => `cloth-${S.scene}-${S.fabric}.${ext}`;
@@ -237,7 +238,7 @@ function loop(now) {
   const ms = now - last; last = now;
   if (!renderer || renderer.lost) return;
   const dt = Math.min(ms / 1000, 0.1);
-  if (ms < 2000) { avgMs += (ms - avgMs) * 0.08; fps = 1000 / Math.max(avgMs, 1); scaler.frame(ms); }
+  if (ms < 10000) { avgMs += (ms - avgMs) * 0.08; fps = 1000 / Math.max(avgMs, 1); scaler.frame(ms); }
 
   if (!loading && !busy) {
     if (S.paused || photo) { acc = 0; if (force || (paramsDirty && !photo)) tick(0); }

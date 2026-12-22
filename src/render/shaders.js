@@ -50,35 +50,43 @@ vec2 vogel(int i, int n, float phi) {
   return vec2(cos(a), sin(a)) * r;
 }
 
-float keyShadow(vec3 p, float noise) {
+// Depth change across the receiver's own plane, so that wide filters never shadow the surface they sit on.
+vec2 planeSlope(vec3 k) { vec2 g = k.xy / (k.z + (k.z < 0.0 ? -0.05 : 0.05)); float l = length(g); return l > 3.0 ? g * (3.0 / l) : g; }
+
+float keyShadow(vec3 p, vec3 n, float noise) {
   vec3 q = (uKeyMat * vec4(p, 1.0)).xyz * 0.5 + 0.5;
-  if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 1.0;
+  if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, vec2(1.0)))) return 1.0;      // depth may run past the map: distant ground still receives
+  vec3 kn = (uKeyMat * vec4(n * uSceneR, 0.0)).xyz; vec2 g = planeSlope(vec3(kn.xy, -kn.z));
   float phi = noise * 2.0 * PI;
   float texel = 1.0 / float(textureSize(uKeyDepth, 0).x);
   if (uPhoto == 1) {
     // the light itself is jittered between accumulated frames
     float s = 0.0;
-    for (int i = 0; i < 4; i++) s += texture(uKeyShadow, vec3(q.xy + vogel(i, 4, phi) * texel * 0.9, q.z - 0.0006));
+    for (int i = 0; i < 4; i++) s += texture(uKeyShadow, vec3(q.xy + vogel(i, 4, phi) * texel * 0.9, min(q.z - 0.0006, 0.9999)));
     return s * 0.25;
   }
   float search = clamp(uKeyTan * 0.35, 3.0 * texel, 0.035), zb = 0.0, nb = 0.0;
   for (int i = 0; i < KEY_BLOCK; i++) {
-    float z = texture(uKeyDepth, q.xy + vogel(i, KEY_BLOCK, phi) * search).r;
-    if (z < q.z - 0.0008) { zb += z; nb += 1.0; }
+    vec2 o = vogel(i, KEY_BLOCK, phi) * search;
+    float z = texture(uKeyDepth, q.xy + o).r - dot(g, o);
+    if (z + dot(g, o) < min(q.z - 0.0008 - search * 0.02 + dot(g, o), 0.9999)) { zb += z; nb += 1.0; }
   }
   if (nb < 0.5) return 1.0;
   zb /= nb;
   // depth spans 2R and width spans 2R, so the ratio carries over directly
   float pen = clamp((q.z - zb) * uKeyTan, 1.1 * texel, 0.06), s = 0.0;
-  for (int i = 0; i < KEY_PCF; i++)
-    s += texture(uKeyShadow, vec3(q.xy + vogel(i, KEY_PCF, phi) * pen, q.z - 0.0006 - pen * 0.03));
+  for (int i = 0; i < KEY_PCF; i++) {
+    vec2 o = vogel(i, KEY_PCF, phi) * pen;
+    s += texture(uKeyShadow, vec3(q.xy + o, min(q.z + dot(g, o) - 0.0006 - pen * 0.03, 0.9999)));
+  }
   return s / float(KEY_PCF);
 }
 
-float domeShadow(int i, vec3 p, float noise) {
+float domeShadow(int i, vec3 p, vec3 n, float noise) {
   vec3 r = (p - uSceneC) / uSceneR;
   vec3 q = vec3(dot(r, uDomeX[i]), dot(r, uDomeY[i]), -dot(r, uDomeDir[i])) * 0.5 + 0.5;
-  if (any(lessThan(q, vec3(0.004))) || any(greaterThan(q, vec3(0.996)))) return 1.0;
+  if (any(lessThan(q.xy, vec2(0.004))) || any(greaterThan(q.xy, vec2(0.996)))) return 1.0;
+  vec2 g = planeSlope(vec3(dot(n, uDomeX[i]), dot(n, uDomeY[i]), dot(n, uDomeDir[i])));
   vec2 tile = vec2(mod(float(i), uDomeTiles), floor(float(i) / uDomeTiles));
   float s = 0.0, phi = noise * 6.2832 + float(i) * 2.4, pen = uDomeTexel * 1.2;
   if (uPhoto == 0) {
@@ -86,14 +94,14 @@ float domeShadow(int i, vec3 p, float noise) {
     float zb = 0.0, nb = 0.0, wide = min(uDomeTan[i] * 0.10, 0.07);
     for (int k = 0; k < 3; k++) {
       vec2 o = clamp(q.xy + vogel(k, 3, phi) * wide, 0.004, 0.996);
-      float z = texture(uDomeDepth, (tile + o) / uDomeTiles).r;
-      if (z < q.z - 0.004) { zb += z; nb += 1.0; }
+      float z = texture(uDomeDepth, (tile + o) / uDomeTiles).r - dot(g, o - q.xy);
+      if (z + dot(g, o - q.xy) < min(q.z - 0.004 + dot(g, o - q.xy), 0.9999)) { zb += z; nb += 1.0; }
     }
     pen = nb > 0.0 ? clamp((q.z - zb / nb) * uDomeTan[i], uDomeTexel * 2.0, 0.09) : uDomeTexel * 2.6;
   }
   for (int k = 0; k < DOME_PCF; k++) {
     vec2 o = clamp(q.xy + vogel(k, DOME_PCF, phi) * pen, 0.004, 0.996);
-    s += texture(uDomeShadow, vec3((tile + o) / uDomeTiles, q.z - 0.0025 - pen * 0.12));
+    s += texture(uDomeShadow, vec3((tile + o) / uDomeTiles, min(q.z + dot(g, o - q.xy) - 0.0025 - pen * 0.06, 0.9999)));
   }
   return s / float(DOME_PCF);
 }
@@ -380,7 +388,7 @@ void main() {
   {
     vec3 L = uKeyDir; float nl = dot(n, L), ng = dot(G, L), s = ng >= 0.0 ? 1.0 : -1.0;
     float bias = 0.0035 + 0.0045 * (1.0 - abs(ng));
-    float vis = keyShadow(vPos + G * s * bias + L * 0.002, noise);
+    float vis = keyShadow(vPos + G * s * bias + L * 0.002, G, noise);
     if (vis > 0.0) {
       vec3 E = uKeyCol * vis;
       float w = uFuzz * 0.35;
@@ -403,7 +411,7 @@ void main() {
   vec3 bounce = base * uAvgIrr * 0.55;
   for (int i = 0; i < DOME; i++) {
     vec3 L = uDomeDir[i]; float nl = dot(n, L), ng = dot(G, L), s = ng >= 0.0 ? 1.0 : -1.0;
-    float vis = domeShadow(i, vPos + G * s * (0.007 + 0.009 * (1.0 - abs(ng))), noise);
+    float vis = domeShadow(i, vPos + G * s * (0.007 + 0.009 * (1.0 - abs(ng))), G, noise);
     vec3 c = uDomeCol[i].rgb;
     float p = max(nl, 0.0) * step(0.0, ng), q = max(-nl, 0.0) * step(ng, 0.0);
     dif += (c * vis + bounce * (1.0 - vis) * uDomeCol[i].w) * p;
@@ -492,7 +500,7 @@ void main() {
   vec3 dif = vec3(0.0), spc = vec3(0.0);
   float ng = dot(G, uKeyDir), nl = dot(n, uKeyDir);
   if (ng > 0.0 && nl > 0.0) {
-    vec3 E = uKeyCol * keyShadow(vPos + G * (0.003 + 0.005 * (1.0 - ng)), noise) * nl;
+    vec3 E = uKeyCol * keyShadow(vPos + G * (0.003 + 0.005 * (1.0 - ng)), G, noise) * nl;
     vec3 H = normalize(uKeyDir + V); float nh = dot(n, H), vh = max(dot(V, H), 0.0);
     float ka = max(a, uKeyTan * 0.35), ca = max(0.05, uKeyTan * 0.4);
     dif += E; spc += E * PI * D_ggx(nh, ka) * V_smith(nv, nl, ka) * F_schlick(f0, vh);
@@ -501,7 +509,7 @@ void main() {
   float so = 0.0, sw = 1e-4;
   for (int i = 0; i < DOME; i++) {
     vec3 L = uDomeDir[i]; float g = dot(G, L), p = max(dot(n, L), 0.0) * step(0.0, g), wR = pow(max(dot(R, L), 0.0), 4.0) + 0.01;
-    float vis = g > -0.2 ? domeShadow(i, vPos + G * (0.008 + 0.01 * (1.0 - abs(g))), noise) : 0.0;
+    float vis = g > -0.2 ? domeShadow(i, vPos + G * (0.008 + 0.01 * (1.0 - abs(g))), G, noise) : 0.0;
     dif += (uDomeCol[i].rgb * vis + uAvgIrr * 0.18 * (1.0 - vis) * uDomeCol[i].w) * p;
     so += wR * vis; sw += wR;
   }
@@ -660,11 +668,11 @@ void main() {
   float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy);
   vec3 p = vPos + vec3(0.0, 0.0015, 0.0);
   vec3 dif = vec3(0.0); float occ = 0.0, wo = 1e-4;
-  if (uKeyDir.y > 0.0) dif += uKeyCol * max(dot(n, uKeyDir), 0.0) * keyShadow(p, noise);
+  if (uKeyDir.y > 0.0) dif += uKeyCol * max(dot(n, uKeyDir), 0.0) * keyShadow(p, vec3(0.0, 1.0, 0.0), noise);
   vec3 R = reflect(-V, n);
   for (int i = 0; i < DOME; i++) {
     vec3 L = uDomeDir[i]; if (L.y <= 0.0) continue;
-    float vis = domeShadow(i, p, noise), w = pow(max(dot(R, L), 0.0), 2.0) + 0.02;
+    float vis = domeShadow(i, p, vec3(0.0, 1.0, 0.0), noise), w = pow(max(dot(R, L), 0.0), 2.0) + 0.02;
     dif += (uDomeCol[i].rgb * vis + uAvgIrr * 0.12 * (1.0 - vis) * uDomeCol[i].w) * L.y * (n.y);
     occ += w * vis; wo += w;
   }
@@ -676,7 +684,7 @@ void main() {
     vec4 m = textureLod(uMirror, uv, clamp(rough * rough * 9.0 + 0.3, 0.0, uMirrorLods));
     vec3 far = envSpec(R, rough), refl = mix(far * mix(1.0, occ / wo, 0.7), m.rgb / max(m.a, 1e-3), m.a);
     vec2 ab = envBRDF(rough, nv); col += refl * (0.04 * ab.x + ab.y) * spec;
-    if (uKeyDir.y > 0.0) { vec3 H = normalize(uKeyDir + V); float a = max(rough * rough, uKeyTan * 0.4), nl = max(dot(n, uKeyDir), 0.0); col += uKeyCol * nl * D_ggx(max(dot(n, H), 0.0), a) * V_smith(nv, nl, a) * 0.04 * spec * keyShadow(p, noise); }
+    if (uKeyDir.y > 0.0) { vec3 H = normalize(uKeyDir + V); float a = max(rough * rough, uKeyTan * 0.4), nl = max(dot(n, uKeyDir), 0.0); col += uKeyCol * nl * D_ggx(max(dot(n, H), 0.0), a) * V_smith(nv, nl, a) * 0.04 * spec * keyShadow(p, vec3(0.0, 1.0, 0.0), noise); }
   }
   frag = vec4(mix(col, bg, fade), 1.0);
 }`;

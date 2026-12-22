@@ -76,7 +76,7 @@ export const applyCondition = (c) => put({ windLift: 0, ...c.set });
 
 export function randomise() {
   const pick = (a) => a[(Math.random() * a.length) | 0], f = pick(FABRICS);
-  applyFabric(f.id);
+  applyFabric(f.id); S.view = '0';
   const h = Math.random(), s = 0.25 + Math.random() * 0.5, l = 0.25 + Math.random() * 0.45;
   if (Math.random() < 0.7) put({ color: hslToHex(h, s, l), color2: hslToHex((h + pick([0.08, 0.5, 0.42])) % 1, s * 0.6, l > 0.45 ? 0.2 : 0.85), color3: hslToHex((h + 0.6) % 1, s, 0.2) });
   if (Math.random() < 0.45) put({ print: pick(['stripes', 'gingham', 'tartan', 'dots', 'damask', 'floral', 'chevron', 'grid', 'ombre', 'tiedye', 'checker', 'pinstripe']), printSize: 0.1 + Math.random() * 0.25 });

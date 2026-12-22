@@ -152,13 +152,13 @@ export class Panel {
     return this.pad(
       () => { const a = (S.windDir * Math.PI) / 180, r = Math.sqrt(clamp(S.windSpeed / M, 0, 1)); return [Math.cos(a) * r, -Math.sin(a) * r]; },
       (x, y) => { const r = Math.min(Math.hypot(x, y), 1); S.windDir = (Math.atan2(-y, x) * 180) / Math.PI; this.set('windSpeed', r < 0.08 ? 0 : r * r * M); },
-      'Seen from above, with the front of the scene at the bottom. The dot shows where the wind blows to; further out is stronger.');
+      'Seen from above. Drag the dot to where the wind should blow. Further out is stronger.');
   }
   keypad() {
     return this.pad(
       () => { const a = (S.keyAz * Math.PI) / 180, r = (90 - S.keyEl) / 90; return [Math.sin(a) * r, Math.cos(a) * r]; },
       (x, y) => { const r = Math.min(Math.hypot(x, y), 0.966); S.keyAz = (Math.atan2(x, y) * 180) / Math.PI; this.set('keyEl', 90 - r * 90); },
-      'Seen from above, with the front of the scene at the bottom. Drag the light around the cloth. The centre is directly overhead.');
+      'Seen from above. Drag the light around the cloth. The centre is directly overhead.');
   }
 
   presets() {

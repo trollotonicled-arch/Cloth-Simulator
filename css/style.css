@@ -26,7 +26,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 #title h1 { font-size: 15px; font-weight: 650; letter-spacing: .005em; }
 #title p { font-size: 13px; color: #ebe7dfd9; }
 #stats { position: absolute; left: 20px; top: 66px; font-size: 12px; font-variant-numeric: tabular-nums; color: #f2efe9d9; pointer-events: none; text-shadow: 0 1px 6px rgb(0 0 0 / .8), 0 0 2px rgb(0 0 0 / .6); white-space: pre; }
-#legend { position: absolute; left: 20px; bottom: 20px; display: flex; gap: 8px; align-items: center; font-size: 12px; background: #1a1b1ee6; padding: 6px 10px; border-radius: 7px; }
+#legend { position: absolute; left: 20px; top: 112px; display: flex; gap: 8px; align-items: center; font-size: 12px; background: #1a1b1ee6; padding: 6px 10px; border-radius: 7px; }
 #legend i { width: 110px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, #2f5a94, #27aea9 32%, #f8dd60 55%, #e0382f); } #legend em { font-style: normal; color: var(--dim); }
 #hint { position: absolute; left: 0; right: var(--panel-w); top: 18px; text-align: center; pointer-events: none; opacity: 0; transition: opacity .35s; padding: 0 200px; }
 .nopanel #hint { right: 0; }
@@ -130,8 +130,8 @@ dl { font-size: 13.5px; } dl div { display: flex; gap: 14px; padding: 5px 0; } d
   .tabs { padding: 4px 6px 0; } .tabs button { font-size: 13px; }
   .page { padding: 14px 16px 30px; }
   .cards { grid-template-columns: repeat(3, 1fr); } .swatches { grid-template-columns: repeat(5, 1fr); }
-  #tools { left: 8px; top: 64px; transform: none; } #title { left: 14px; top: 10px; } #hint { top: 62px; padding: 0 14px 0 74px; }
-  #stats { left: auto; top: 12px; right: 14px; text-align: right; } #dock { bottom: calc(10px + env(safe-area-inset-bottom)); } #legend { bottom: 130px; left: 14px; }
+  #tools { left: 8px; top: calc(64px + env(safe-area-inset-top)); transform: none; } #title { left: 14px; top: calc(10px + env(safe-area-inset-top)); } #hint { top: calc(62px + env(safe-area-inset-top)); padding: 0 14px 0 74px; }
+  #stats { left: auto; top: calc(12px + env(safe-area-inset-top)); right: 14px; text-align: right; } #dock { bottom: calc(10px + env(safe-area-inset-bottom)); } #legend { top: calc(58px + env(safe-area-inset-top)); left: auto; right: 14px; }
   #transport .sep { margin: 0 1px; height: 18px; } #transport { gap: 0; max-width: calc(100vw - 12px); overflow-x: auto; scrollbar-width: none; } #transport button { width: 40px; flex: none; } #transport .speed { min-width: 44px; padding: 0 2px; }
   #toolopts { max-width: calc(100vw - 16px); } #toolopts .opts { gap: 12px 16px; flex-wrap: wrap; justify-content: center; padding: 8px 12px; } #toolopts .row { width: 98px; } #toolopts .head { font-size: 12.5px; }
   dl.keys { display: none; }

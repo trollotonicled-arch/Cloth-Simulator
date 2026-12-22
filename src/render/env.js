@@ -50,14 +50,14 @@ export const ENVIRONMENTS = [
     zenith: [0.018, 0.02, 0.03], horizon: [0.03, 0.032, 0.045], clouds: 0,
     boxes: [[dir(-96, 14), 0.10, 1.5, [9.5, 1.5, 3.2], 0.3], [dir(98, 18), 0.10, 1.5, [1.0, 4.4, 9.5], 0.3], [dir(178, 40), 0.9, 0.12, [3.4, 3.2, 3.0], 0.4]],
     key: { az: 24, el: 54, color: [1.0, 0.92, 0.82], power: 3.4, size: 5 },
-    floor: { kind: 1, color: [0.085, 0.085, 0.09], rough: 0.26, reflect: 1 }, back: { top: 0.16, low: 0.4, center: dir(180, 5) }, fade: 6, exposure: 1.15,
+    floor: { kind: 1, color: [0.085, 0.085, 0.09], rough: 0.26, reflect: 1 }, back: { top: 0.05, low: 0.17, tint: [0.8, 0.9, 1.15], center: dir(180, 5) }, fade: 6, exposure: 1.15,
   },
   {
     id: 'void', name: 'Black void',
     zenith: [0.004, 0.004, 0.004], horizon: [0.004, 0.004, 0.004], clouds: 0,
-    boxes: [[dir(-118, 20), 0.35, 1.3, gray(6.2, 0.97), 0.35], [dir(118, 26), 0.35, 1.3, gray(5.2, 1.03), 0.35], [dir(0, 80), 0.5, 0.5, gray(1.4), 0.5]],
+    boxes: [[dir(-112, 38), 0.35, 0.9, gray(6.2, 0.97), 0.35], [dir(118, 34), 0.35, 1.3, gray(5.2, 1.03), 0.35], [dir(0, 80), 0.5, 0.5, gray(1.4), 0.5]],
     key: { az: 54, el: 40, color: [1.0, 0.97, 0.93], power: 2.0, size: 10 },
-    floor: { kind: 0, color: [0.018, 0.018, 0.019], rough: 0.22, reflect: 1 }, back: { top: 0.25, low: 0.5, center: dir(180, 0) }, fade: 5, exposure: 1.1,
+    floor: { kind: 0, color: [0.014, 0.014, 0.015], rough: 0.5, reflect: 0.7 }, back: { top: 0.25, low: 0.5, center: dir(180, 0) }, fade: 5, exposure: 1.1,
   },
 ];
 

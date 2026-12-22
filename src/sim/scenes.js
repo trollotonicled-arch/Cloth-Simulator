@@ -103,7 +103,7 @@ export const SCENES = [
     id: 'twist', name: 'Wringing', note: 'Two bars twist a towel into a rope and back: a stress test for self collision.',
     fabric: 'terry', color: '#3e7f8c', env: 'overcast', cam: { az: 24, el: 8, dist: 3.1, target: [0, 1.05, 0] }, size: 1.4,
     build: () => {
-      const W = 1.65, H = 0.54, y = 1.12, TURN = PI * 2.1, PULL = 0.36;
+      const W = 1.65, H = 0.54, y = 1.12, TURN = PI * 2.6, PULL = 0.2;
       const q = axis(0, 0, 0, 0), qb = axis(1, 0, 0, PI / 2);
       const L = capsule(0.018, 0.34, [-W / 2 - 0.018, y, 0], { quat: qb, ghost: true, mat: 'steel' }), R = capsule(0.018, 0.34, [W / 2 + 0.018, y, 0], { quat: qb, ghost: true, mat: 'steel' });
       return {

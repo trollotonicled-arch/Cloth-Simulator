@@ -46,7 +46,7 @@ export class BodyView {
     const ip = d.points(`in.pos.${s}`), n = ip.length / 3, tri = d.ints('in.tri'), part = new Uint8Array(n), T = new Uint32Array(tri.length), nrm = new Float32Array(n * 3), id = new Uint32Array(n); let v0 = 0, t0 = 0; g.order = [[], [], [], [], []]; for (let i = 0; i < n; i++) id[i] = i;
     this.parts.forEach((p, i) => { part.fill(i, v0, v0 + p.nv); for (let k = t0 * 3; k < (t0 + p.nt) * 3; k++) T[k] = tri[k] + v0; p.v0 = v0; p.t0 = t0; g.order[p.cls].push(i); v0 += p.nv; t0 += p.nt; });
     const weld = weldMap(ip, part); vertexNormals(ip, weld, T, nrm); for (let i = 0; i < n; i++) if (weld[i] !== i) for (let a = 0; a < 3; a++) nrm[i * 3 + a] = nrm[weld[i] * 3 + a];
-    const fib = d.ints('in.fibre'), ten = tendons(ip, T, weld, fib, this.parts), pn = new Int8Array(n * 4); for (let i = 0; i < n; i++) { for (let a = 0; a < 3; a++) pn[i * 4 + a] = Math.round(nrm[i * 3 + a] * 127); pn[i * 4 + 3] = Math.round(ten[i] * 127); }
+    this.tuck(ip, nrm); const fib = d.ints('in.fibre'), ten = tendons(ip, T, weld, fib, this.parts), pn = new Int8Array(n * 4); for (let i = 0; i < n; i++) { for (let a = 0; a < 3; a++) pn[i * 4 + a] = Math.round(nrm[i * 3 + a] * 127); pn[i * 4 + 3] = Math.round(ten[i] * 127); }
     g.vIn = gl.createVertexArray(); gl.bindVertexArray(g.vIn); buf(gl.ARRAY_BUFFER, ip); attr(0, 3, gl.FLOAT, false); buf(gl.ARRAY_BUFFER, pn); attr(1, 4, gl.BYTE, true); buf(gl.ARRAY_BUFFER, Uint8Array.from(d.ints('in.bone'))); gl.enableVertexAttribArray(2); gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 0, 0); buf(gl.ARRAY_BUFFER, Uint8Array.from(d.ints('in.weight'))); attr(3, 4, gl.UNSIGNED_BYTE, true); buf(gl.ARRAY_BUFFER, Uint8Array.from(fib)); attr(4, 2, gl.UNSIGNED_BYTE, true); buf(gl.ARRAY_BUFFER, part); gl.enableVertexAttribArray(5); gl.vertexAttribIPointer(5, 1, gl.UNSIGNED_BYTE, 0, 0); buf(gl.ELEMENT_ARRAY_BUFFER, T); gl.bindVertexArray(null);
     // landmarks that drive breath and heartbeat
     const mid = (name) => { const p = this.parts.find((q) => q.name === name), lo = [9, 9, 9], hi = [-9, -9, -9]; for (let i = p.v0; i < p.v0 + p.nv; i++) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], ip[i * 3 + a]); hi[a] = Math.max(hi[a], ip[i * 3 + a]); } return { lo, hi, c: lo.map((v, a) => (v + hi[a]) / 2) }; }, h = mid('heart'), l = mid('lung_l'), ax = [0.55, -0.72, 0.42], al = Math.hypot(...ax);
@@ -63,6 +63,15 @@ export class BodyView {
   setFrame(b) {
     if (!b) { this.on = false; return; } if (this.sex !== b.sex) this.setPerson(b.sex); if (!this.g) return; const gl = this.r.gl; this.on = true; this.state = b; this.box = b.box;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.g.dyn); gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(b.buf, 0, this.g.total * 8)); bind(gl, 0, gl.TEXTURE_2D, this.bones); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 3, this.data.bones.length, gl.RGBA, gl.FLOAT, b.M); this.r.samples = 0;
+  }
+
+  // Small repairs of the source models: the finest airways are pulled in where they would poke through the surface
+  // of the lungs, and a stray corner far below the bladder joins the rest of it.
+  tuck(P, N) {
+    const b = this.parts.find((p) => p.name === 'bladder'); if (b) { const ys = []; for (let i = b.v0; i < b.v0 + b.nv; i++) ys.push(P[i * 3 + 1]); const lim = ys.slice().sort((x, y) => x - y)[Math.floor(b.nv * 0.06)] - 0.015, lo = ys.findIndex((y) => y > lim && y < lim + 0.02); ys.forEach((y, i) => { if (y < lim && lo >= 0) for (let k = 0; k < 3; k++) P[(b.v0 + i) * 3 + k] = P[(b.v0 + lo) * 3 + k]; }); }
+    for (const s of ['l', 'r']) { const [air, lung] = ['airways_', 'lung_'].map((n) => this.parts.find((p) => p.name === n + s)); if (!air || !lung) continue;
+      for (let i = air.v0; i < air.v0 + air.nv; i++) { if (Math.abs(P[i * 3]) < 0.05) continue; let best = 9e-4, j = -1; for (let q = lung.v0; q < lung.v0 + lung.nv; q++) { const e = (P[i * 3] - P[q * 3]) ** 2 + (P[i * 3 + 1] - P[q * 3 + 1]) ** 2 + (P[i * 3 + 2] - P[q * 3 + 2]) ** 2; if (e < best) { best = e; j = q; } }
+        if (j < 0) continue; let h = 0.005; for (let k = 0; k < 3; k++) h += (P[i * 3 + k] - P[j * 3 + k]) * N[j * 3 + k]; if (h > 0) for (let k = 0; k < 3; k++) P[i * 3 + k] -= N[j * 3 + k] * h; } }
   }
 
   // Which layers are on show, from the peel slider: 0 skin, 1 muscles, 2 vessels, 3 organs, 4 bones.

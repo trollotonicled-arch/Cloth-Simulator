@@ -8,14 +8,22 @@ import { createHost } from '../src/sim/host.js';
 import { fabricById } from '../src/fabrics.js';
 import { sceneById } from '../src/sim/scenes.js';
 import { envById } from '../src/render/env.js';
+import { BODY_VS, INNER_VS } from '../src/render/body-shaders.js';
+import { BodyData } from '../src/body/data.js';
 
 const W = 720, H = 540, c = document.getElementById('c'); c.width = W; c.height = H;
 const R = new Renderer(c), gl = R.gl; 
 const FS = `flat in vec4 vTag; IN out vec4 frag; uniform sampler2D uPrev; uniform int uPeel; uniform float uClipY;
 void main() { vec4 o = vec4(vTag.x, gl_FragCoord.z, UV); if (uPeel == 1) { vec4 p = texelFetch(uPrev, ivec2(gl_FragCoord.xy), 0); if (gl_FragCoord.z < p.y || (gl_FragCoord.z == p.y && o == p)) discard; } frag = o; }`;
-const prog = (vs, tag, uv, extra = '') => createProgram(gl, vs.replace(/void main\(\) \{/, `flat out vec4 vTag; uniform float uTag;\nvoid main() { vTag = vec4(uTag);`), FS.replace('IN', extra).replace('UV', uv), { TESS: R.q.tess }, tag).finish();
+const prog = (vs, tag, uv, extra = '', value = 'uTag', defs = {}) => createProgram(gl, vs.replace(/void main\(\) \{/, `flat out vec4 vTag; uniform float uTag;\nvoid main() { vTag = vec4(${value});`), FS.replace('IN', extra).replace('UV', uv), { TESS: R.q.tess, ...defs }, tag).finish();
 let P; const tiers = {};
-const setTier = (q) => { R.setQuality(q); R.resize(W, H); P = tiers[q] ||= { cloth: prog(SH.CLOTH_VS, 'cloth', 'vUv.x + 8.0 * floor(vUv.z + 0.5), vUv.y', 'in vec4 vUv;'), rim: prog(SH.RIM_VS, 'rim', 'vUv.x + 8.0 * floor(vUv.z + 0.5), vUv.y', 'in vec4 vUv;'), solid: prog(SH.SOLID_VS, 'solid', '0.0, 0.0'), floor: prog(SH.FLOOR_VS, 'floor', '0.0, 0.0') }; };
+const setTier = (q) => { R.setQuality(q); R.resize(W, H); P = tiers[q] ||= { cloth: prog(SH.CLOTH_VS, 'cloth', 'vUv.x + 8.0 * floor(vUv.z + 0.5), vUv.y', 'in vec4 vUv;'), rim: prog(SH.RIM_VS, 'rim', 'vUv.x + 8.0 * floor(vUv.z + 0.5), vUv.y', 'in vec4 vUv;'), solid: prog(SH.SOLID_VS, 'solid', '0.0, 0.0'), floor: prog(SH.FLOOR_VS, 'floor', '0.0, 0.0') }; if (body && !P.skin) { P.skin = prog(BODY_VS, 'skin', '0.0, 0.0'); P.inner = prog(INNER_VS, 'inner', '0.0, 0.0', '', '100.0 + float(aPart)', { ...R.body.D, PARTS: R.body.count }); } };
+// The person: skin and clothes are surface 3, every structure inside is its own surface from 100 up.
+let body = null; const get = async (n) => (await fetch(`../assets/${n}`)).arrayBuffer();
+async function person(sc) {
+  if (!body) { body = await BodyData.open(new Uint8Array(await get('body.bin'))); const im = {}; for (const n of ['skin-m', 'dark-m', 'skin-f', 'dark-f', 'hair']) im[n.replace('-', '_')] = await createImageBitmap(new Blob([await get(`body-${n}.webp`)])); R.body.load(body, im); }
+  const v = sc.set, sex = v.bodySex; R.body.setPerson(sex); Object.assign(R.body.look, { peel: v.peel || 0, xray: 0, section: 'none', classes: [v.showBones ?? 1, 1, 1, 1, 1].map(Number) }); return { d: body.forSolver(sex), set: { sex, activity: sc.person.activity, pace: v.bodyPace ?? 9, airTemp: v.airTemp ?? 25 } };
+}
 const depth = () => texture(gl, { w: W, h: H, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, min: gl.NEAREST, mag: gl.NEAREST });
 const lay = [0, 1].map(() => { const t = texture(gl, { w: W, h: H, internal: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, min: gl.NEAREST, mag: gl.NEAREST }); return { t, f: framebuffer(gl, [t], depth()) }; });
 
@@ -31,6 +39,11 @@ function peel(vp, eye, proj) {
     gl.useProgram(P.cloth.p); setUniforms(gl, P.cloth, { ...u, uTag: 1 }); gl.bindVertexArray(R.vCloth);
     if (sheer) { setUniforms(gl, P.cloth, { uSide: 1, uThick: 0 }); gl.drawElementsInstanced(gl.TRIANGLES, R.patchCount, gl.UNSIGNED_SHORT, 0, R.nt); }
     else { gl.enable(gl.CULL_FACE); for (const side of [1, -1]) { gl.cullFace(side > 0 ? gl.BACK : gl.FRONT); setUniforms(gl, P.cloth, { uSide: side }); gl.drawElementsInstanced(gl.TRIANGLES, R.patchCount, gl.UNSIGNED_SHORT, 0, R.nt); } gl.disable(gl.CULL_FACE); }
+    if (R.body.on) {
+      const B = R.body, g = B.g, L = B.layers(), w = { ...B.common(vp, eye, {}, false), uPeel: k, uPrev: 13 }; bind(gl, 3, gl.TEXTURE_2D, B.bones); gl.disable(gl.CULL_FACE);
+      if (L.skin < 1) { gl.useProgram(P.skin.p); setUniforms(gl, P.skin, { ...w, uTag: 3 }); B.tris(g.vSkin, 0, g.range[0][1], gl.UNSIGNED_SHORT); }
+      if (L.inside) { gl.useProgram(P.inner.p); setUniforms(gl, P.inner, { ...w, uPartCol: B.partCols() }); gl.uniform1iv(P.inner.u.uPartKind.loc, w.uPartKind); for (let c = 0; c < 4; c++) if (L.cls[c] < 1) B.eachClass(c, (a, n) => B.tris(g.vIn, a, n, gl.UNSIGNED_INT)); }
+    }
     gl.bindVertexArray(R.vEmpty); gl.useProgram(P.floor.p); setUniforms(gl, P.floor, { ...u, uTag: 2, uPush: R.pushFloor(proj, eye) }); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     const px = new Float32Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, px); out.push(px);
   }
@@ -38,14 +51,15 @@ function peel(vp, eye, proj) {
 }
 
 window.check = async (id, frames, { res = 112, map = false, fabric, q = 'high', drop = false, far = 1, thick } = {}) => {
-  setTier(q);
-  const sc = sceneById(id), f0 = fabricById(fabric || sc.fabric), f = { ...f0, look: { ...f0.look, thickness: thick ?? f0.look.thickness } }, e = envById(sc.env);
+  const sc = sceneById(id), who = sc.person ? await person(sc) : null; setTier(q);
+  const f0 = fabricById(fabric || sc.fabric), f = { ...f0, look: { ...f0.look, thickness: thick ?? f0.look.thickness } }, e = envById(sc.env);
   R.setLighting({ env: e.id, keyAz: e.key.az, keyEl: e.key.el, keyPower: e.key.power, keySize: e.key.size, ambient: 1 });
   R.setFabric({ ...f.look, sheetTints: new Array(12).fill(1) });
   let spacing = 0.012;
-  const h = createHost((m) => { if (m.type === 'error') throw new Error(m.message); if (m.solids) R.setSolids(m.solids); if (m.topo) R.setTopology(m.topo); if (m.type === 'frame') { const n = m.nv * 4, F = new Float32Array(m.buf); R.setFrame(F.subarray(0, n), F.subarray(n, n * 2), F.subarray(n * 2, n * 3), m.nv, m.box, m.spacing); R.moveSolids(m.tr); if (m.spacing) spacing = m.spacing; } });
+  const h = createHost((m) => { if (m.type === 'error') throw new Error(m.message); if (m.solids) R.setSolids(m.solids); if (m.topo) R.setTopology(m.topo); if (m.type === 'frame') { if (m.body !== undefined) R.body.setFrame(m.body);  const n = m.nv * 4, F = new Float32Array(m.buf); R.setFrame(F.subarray(0, n), F.subarray(n, n * 2), F.subarray(n * 2, n * 3), m.nv, m.box, m.spacing); R.moveSolids(m.tr); if (m.spacing) spacing = m.spacing; } });
   await h({ type: 'init' });
-  await h({ type: 'load', scene: id, res, params: { ...f.phys, windSpeed: sc.wind?.speed || 0, windDir: sc.wind?.dir || 0, gust: sc.wind?.gust || 0, turb: sc.wind?.turb || 0, tear: false, ...sc.params } });
+  if (who) await h({ type: 'bodyData', d: who.d }); else R.body.setFrame(null);
+  await h({ type: 'load', scene: id, res, body: who?.set, params: { ...f.phys, windSpeed: sc.wind?.speed || 0, windDir: sc.wind?.dir || 0, gust: sc.wind?.gust || 0, turb: sc.wind?.turb || 0, tear: false, ...sc.params } });
   if (drop) { await h({ type: 'tick', steps: 20, dt: 1 / 60 }); await h({ type: 'unpinAll' }); }
   const rows = [];
   for (const n of frames) {
@@ -54,18 +68,21 @@ window.check = async (id, frames, { res = 112, map = false, fabric, q = 'high', 
       const { az, el, dist, target: t } = sc.cam, a = ((az + daz) * Math.PI) / 180, l = ((el + del) * Math.PI) / 180, d = dist * k * far;
       const cam = { eye: [t[0] + Math.sin(a) * Math.cos(l) * d, Math.max(0.04, t[1] + Math.sin(l) * d), t[2] + Math.cos(a) * Math.cos(l) * d], at: t, fov: (35 * Math.PI) / 180, focus: d, aperture: 0 };
       R.fitBounds(); const v = R.camera(cam, 0, 0, 0, 0), L = peel(v.vp, v.eye, v.proj), lin = (z) => { const q = z * 2 - 1; return (2 * v.near * v.far) / (v.far + v.near - q * (v.far - v.near)); };
-      const r = { hist: [0, 0, 0, 0, 0, 0], tie: 0, poke: 0, close: 0, px: 0 }, mark = map ? new Uint8ClampedArray(W * H * 4) : null;
+      const r = { hist: [0, 0, 0, 0, 0, 0], tie: 0, poke: 0, close: 0, px: 0, cross: 0 }, inner = new Uint8Array(W * H), mark = map ? new Uint8ClampedArray(W * H * 4) : null;
       for (let i = 0; i < W * H * 4; i += 4) {
         const A = L[0][i], B = L[1][i]; if (!A) continue;
         const cloth = A === 1 && B === 1, gap = lin(L[1][i + 1]) - lin(L[0][i + 1]); r.px++;
         const near = cloth && Math.hypot(L[0][i + 2] - L[1][i + 2], L[0][i + 3] - L[1][i + 3]) < spacing * 3.5;
         if (B && !near) r.hist[gap < 1e-4 ? 0 : gap < 1e-3 ? 1 : gap < 3e-3 ? 2 : gap < 0.01 ? 3 : gap < 0.1 ? 4 : 5]++;
         let col = A === 1 ? [90, 90, 100] : A === 2 ? [40, 40, 40] : [60, 80, 60];
-        if (B && A !== B && gap < 2e-5) { r.tie++; col = [255, 0, 0]; }
+        if (A >= 100 && B >= 100) { if (A !== B && gap < 2e-5) { inner[i / 4] = 1; r.cross++; } }      // organs may cross along a line, see below
+        else if (B && A !== B && gap < 2e-5) { r.tie++; col = [255, 0, 0]; }
         else if (A > 1 && B === 1 && gap < 0.008) { r.poke++; col = [255, 200, 0]; }
         else if (cloth && !near && gap < Math.max(f.look.thickness * 0.5, 2e-4)) { r.close++; col = [255, 0, 255]; }
         if (mark) mark.set([...col, 255], (H - 1 - (i / 4 / W | 0)) * W * 4 + ((i / 4) % W) * 4);
       }
+      // two organs that cross give single pixels along a clean edge; a patch of them would flicker
+      for (let i = W + 1; i < W * (H - 1) - 1; i++) if (inner[i]) { let n = 0; for (const o of [-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1]) n += inner[i + o]; if (n > 2) r.tie++; }
       let url; if (mark) { const q = document.createElement('canvas'); q.width = W; q.height = H; q.getContext('2d').putImageData(new ImageData(mark, W, H), 0, 0); url = q.toDataURL('image/png'); }
       rows.push({ ...r, daz, url });
     }

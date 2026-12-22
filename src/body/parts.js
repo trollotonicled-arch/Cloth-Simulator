@@ -26,7 +26,7 @@ const P = {
   cerebellum: ['Cerebellum', '#c48d82', 'Fine-tunes balance and movement.'],
   brainstem: ['Brainstem', '#d9b89c', 'Runs breathing, heart rate and sleep without your having to think about it.'],
   spinal_cord: ['Spinal cord', '#ead48a', 'The main cable between brain and body. It answers a painful pinch by itself, before the brain knows.'],
-  airways: ['Nose and sinuses', '#d08d84', 'Warm, wet and clean the air on its way in.'],
+  airways: ['Airways of the lung', '#d08d84', 'Branch again and again, each time narrower, until they end in about 300 million air sacs.'],
   tongue: ['Tongue', '#c4605c', 'Eight muscles that work together for speech, taste and swallowing.'],
   salivary_glands: ['Salivary glands', '#dba878', 'Make around a litre of saliva a day.'],
   pharynx: ['Throat', '#bf6d64', 'Shared by air and food, which is why swallowing pauses the breath.'],

@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <title>Cloth Simulator</title>
-<meta name="claude:search" content="An interactive 3D simulation of cloth and water that fills the screen. Cut the cloth freehand or in a straight line, punch shapes out of it, tear it, pin it, blow on it, throw balls at it, and pour water, wine, milk or honey over it. Slash a clear water tank, a sling or a cloth dam to let the water out, then seal the cut again. Presets cover ten water scenes, sixteen cloth scenes, twenty-one fabrics, nine liquids, lighting and weather, with sliders for the physics, light and camera. Also known as a fabric and fluid physics sandbox, drawn in a photorealistic style on a dark panel.">
+<meta name="claude:search" content="An interactive 3D simulation of cloth, water and a living human body that fills the screen. Cut, tear, pin and blow on cloth, pour water or wine, slash a clear tank and seal it again. Push, pinch or startle a person and watch pulse, blood pressure and breath on a vitals monitor; peel layers from skin to skeleton, or use X-ray and body slices. Presets cover eleven person scenes, ten water scenes, sixteen cloth scenes, fabrics, liquids and lighting. Also a fabric, fluid physics and human anatomy sandbox, photorealistic on a dark panel.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Real-time cloth and water you can cut, seal, tear, pour and throw things at, with photorealistic fabrics and liquids.">
+<meta name="description" content="Real-time cloth and water you can cut, seal, tear and pour, and a living human body you can push, pinch and look inside.">
 <meta name="theme-color" content="#141517">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141517'/%3E%3Cg fill='none' stroke='%23ff6a4d' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='9' cy='9.5' r='3.6'/%3E%3Ccircle cx='9' cy='22.5' r='3.6'/%3E%3Cpath d='M12 11.7 26 22M12 20.3 26 10'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <main id="app">
-  <div id="stage" tabindex="0" role="application" aria-label="Cloth view. Use the tools to cut, pull or pin the cloth.">
+  <div id="stage" tabindex="0" role="application" aria-label="Simulation view. Use the tools to cut, pull or pin cloth, pour water, or touch the person.">
     <canvas id="view"></canvas>
     <canvas id="overlay" aria-hidden="true"></canvas>
   </div>
@@ -47,7 +47,7 @@
     <div><dt>Move the view</dt><dd>Middle-drag, or Shift and right-drag</dd></div>
     <div><dt>Zoom</dt><dd>Scroll or pinch</dd></div>
     <div><dt>Centre on a spot</dt><dd>Double-click it with Grab</dd></div>
-    <div><dt>Pull nearer or further</dt><dd>Scroll while holding the cloth</dd></div>
+    <div><dt>Pull nearer or further</dt><dd>Scroll while holding cloth or a limb</dd></div>
   </dl>
   <dl class="keys" id="keys"></dl>
   <form method="dialog"><button class="btn primary">Close</button></form>

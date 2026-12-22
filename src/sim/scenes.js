@@ -402,7 +402,7 @@ export const SCENES = [
     person: { activity: 'walk', surface: 0.16 }, set: { bodySex: 'f', skinTone: 0.42, hairColor: '#1d120c', eyeColor: '#4b3320', wearColor: '#a8324a', bodyPace: 9.5 },
     build: () => {
       const slats = Array.from({ length: 9 }, (_, i) => box(0.26, 0.0012, 0.006, 0.001, [0, 0.1606, 0], { mat: 'plaster', ghost: true, slat: { at: (i / 9) * 1.62, span: 1.62, z: 0 } })), post = (x) => cylinder(0.022, 0.56, 0.006, [x, 0.72, 0.98], { mat: 'steel', ghost: true });
-      return { sheets: [], colliders: [box(0.27, 0.08, 0.84, 0.02, [0, 0.08, 0], { mat: 'lacquer', belt: true }), ...[-1, 1].map((s) => box(0.045, 0.07, 0.95, 0.02, [s * 0.32, 0.07, 0], { mat: 'steel' })), box(0.36, 0.09, 0.12, 0.03, [0, 0.09, 0.93], { mat: 'steel' }), post(-0.33), post(0.33), box(0.36, 0.09, 0.02, 0.012, [0, 1.3, 0.98], { mat: 'lacquer', ghost: true, quat: axis(1, 0, 0, -0.5) }), ...slats] };
+      return { sheets: [], colliders: [box(0.27, 0.08, 0.84, 0.02, [0, 0.08, 0], { mat: 'linen', belt: true }), ...[-1, 1].map((s) => box(0.045, 0.07, 0.95, 0.02, [s * 0.32, 0.07, 0], { mat: 'steel' })), box(0.36, 0.09, 0.12, 0.03, [0, 0.09, 0.93], { mat: 'steel' }), post(-0.33), post(0.33), box(0.36, 0.09, 0.02, 0.012, [0, 1.3, 0.98], { mat: 'linen', ghost: true, quat: axis(1, 0, 0, -0.5) }), ...slats] };
     },
   },
   {

@@ -90,6 +90,11 @@ const suites = {
   },
   async presets() {
     const p = await open();
+    // every preset picture shows its own part of the picture strip
+    for (const [q, ratio] of [['.swatch .weave', 1], ['.card .thumb:not(.env)', 2 / 3], ['.card .thumb.env', 2 / 3]]) {
+      const [n, tall, at] = await p.evaluate(async (s) => { const e = [...document.querySelectorAll(s)], im = new Image(); im.src = getComputedStyle(e[0]).backgroundImage.slice(5, -2); await im.decode(); return [e.length, im.naturalHeight / im.naturalWidth, e.map((x) => parseFloat(getComputedStyle(x).backgroundPositionY)).sort((a, b) => a - b)]; }, q);
+      assert.ok(Math.abs(tall / ratio - n) < 0.01, `${q}: the strip holds ${tall / ratio} pictures for ${n} presets`); at.forEach((v, i) => assert.ok(Math.abs(v - (i * 100) / (n - 1)) < 0.01, `${q}: picture ${i} of ${n} sits at ${v}%`));
+    }
     await p.click('#tab-fabric'); await p.click('.swatch:has-text("Denim")'); await until(async () => (await p.textContent('#subtitle')).includes('denim'), 'fabric changes'); await p.click('.chip:has-text("Tartan")'); await p.waitForTimeout(600); await shot(p, 'fabric');
     await p.click('#tab-physics'); const w = p.locator('#page-physics').getByLabel('Weight', { exact: true }); const v0 = await w.inputValue(); await w.fill('900'); assert.notEqual(v0, await w.inputValue());
     assert.ok(await p.locator('.row.changed').count(), 'a changed slider is marked'); await p.getByRole('button', { name: 'Reset Weight' }).click(); assert.equal(await w.inputValue(), v0, 'reset returns to the preset');
@@ -110,7 +115,8 @@ const suites = {
     await p.click('#photodone'); assert.ok(await p.isVisible('#tools')); clean(p);
   },
   async phone() {
-    const p = await open({ ...devices['iPhone 13'] }); await p.waitForTimeout(1500); await shot(p, 'phone');
+    const p = await open({ ...devices['iPhone 13'] }); await p.waitForTimeout(1500);
+    const [fits, room] = await p.locator('#toolopts select:visible').evaluate((s) => { const c = document.createElement('canvas').getContext('2d'); c.font = getComputedStyle(s).font; const k = getComputedStyle(s); return [c.measureText(s.selectedOptions[0].text).width, s.clientWidth - parseFloat(k.paddingLeft) - parseFloat(k.paddingRight)]; }); assert.ok(fits <= room + 1, `the choice needs ${fits} px and has ${room}`); await shot(p, 'phone');
     const bad = await p.evaluate(() => [...document.querySelectorAll('#transport button, #tools button')].filter((b) => b.offsetParent && (b.getBoundingClientRect().right > innerWidth + 1 || b.getBoundingClientRect().left < 0)).map((b) => b.ariaLabel)); assert.deepEqual(bad, [], 'controls off screen');
     const n0 = await points(p), cdp = await p.context().newCDPSession(p), t = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
     void n0; await t('touchStart', 120, 330); for (let i = 1; i <= 16; i++) await t('touchMove', 120 + i * 11, 330 + i); await t('touchEnd'); await until(async () => !(await p.locator('#transport [aria-label="Undo"]').isDisabled()), 'touch cut'); await p.waitForTimeout(800); await shot(p, 'phone-cut');

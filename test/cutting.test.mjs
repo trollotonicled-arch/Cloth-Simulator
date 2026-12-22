@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ClothSim } from '../src/sim/cloth.js';
 import { outline } from '../src/ui/tools.js';
+import { fabricById } from '../src/fabrics.js';
+import { sceneById } from '../src/sim/scenes.js';
 import { area, checkMesh, finite, stroke, line, circle } from './helpers.mjs';
 
 test('a straight cut across the sheet leaves two clean pieces', async () => {
@@ -153,4 +155,10 @@ test('a cut can be kept to the front layer', async () => {
     let back = 0; for (let e = 0; e < s.x.getNBE(); e++) if (s.BE[e * 4 + 3]) { const i = s.BE[e * 4] * 4; if (s.P[i] * eye[0] + s.P[i + 2] * eye[2] < 0) back++; }
     if (front) assert.equal(back, 0, 'the far wall is whole'); else assert.ok(back > 0, 'the cut goes through both walls');
   }
+});
+
+test('sealing also mends tears', async () => {
+  const s = await ClothSim.create(), c = sceneById('impact'); s.setParams({ ...fabricById(c.fabric).phys, ...c.params }); s.load('impact', 64);
+  const a0 = area(s), nv = s.nv; for (let i = 0; i < 160; i++) s.step(); assert.ok(s.nv > nv + 50, 'the ball tears the cloth');
+  s.setParams({ tear: false }); heal(s); checkMesh(s, 'mended'); assert.equal(s.x.openRims(), 0); assert.equal(s.nv, nv); assert.equal(s.stats().pieces, 1); assert.ok(Math.abs(area(s) - a0) / a0 < 1e-6);
 });

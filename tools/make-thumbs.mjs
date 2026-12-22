@@ -17,7 +17,7 @@ window.shoot = async ({ w, h, scene, fabric, env, frames, res, cam, spp, cut, af
   const eyeOf = (q) => { const a = q.az * rad, l = q.el * rad, t = q.target; return [t[0] + Math.sin(a) * Math.cos(l) * q.dist, t[1] + Math.sin(l) * q.dist, t[2] + Math.cos(a) * Math.cos(l) * q.dist]; };
   c.width = w * 2; c.height = h * 2; R ||= new Renderer(c);
   if (scene) { applyScene(scene); if (fabric) applyFabric(fabric); await host({ type: 'init' }); await host({ type: 'load', scene, res, params: params() }); await host({ type: 'tick', steps: frames, dt: 1 / 60 });
-    if (cut) { const e = eyeOf(sceneById(scene).cam); for (const [a, b] of cut) await host({ type: 'cutPath', eye: e, dirs: Array.from({ length: 25 }, (_, i) => { const d = a.map((v, k) => v + ((b[k] - v) * i) / 24 - e[k]), n = Math.hypot(...d); return d.map((v) => v / n); }) }); await host({ type: 'tick', steps: after, dt: 1 / 60 }); } }
+    if (cut) { const e = eyeOf(sceneById(scene).cam); for (const [a, b] of cut) await host({ type: 'cutPath', front: S.cutLayers === 'front', eye: e, dirs: Array.from({ length: 25 }, (_, i) => { const d = a.map((v, k) => v + ((b[k] - v) * i) / 24 - e[k]), n = Math.hypot(...d); return d.map((v) => v / n); }) }); await host({ type: 'tick', steps: after, dt: 1 / 60 }); } }
   if (fabric) applyFabric(fabric); if (env) applyEnv(env);
   R.setLighting(Object.fromEntries(LIGHT_KEYS.map((k) => [k, S[k]]))); R.setFabric(buildLook()); R.setLiquid(Object.fromEntries(LIQUID_KEYS.map((k) => [k, S[k]]))); R.resize(c.width, c.height); R.samples = 0;
   const q = { ...sceneById(S.scene).cam, ...cam }, t = q.target, eye = eyeOf(q);
@@ -35,9 +35,9 @@ const open = async () => { const p = await browser.newPage(); p.on('pageerror', 
 
 // When each scene looks its best, in frames, and how close to stand.
 const WHEN = { veil: 190, sphere: 170, curtain: 120, frame: 40, flag: 150, table: 170, twist: 470, layers: 200, spin: 330, skirt: 260, storm: 34, impact: 101, hammock: 100, ring: 110, steps: 190, line: 130,
-  splash: 34, dunk: 60, sling: 90, gate: 50, shroud: 210, hose: 110, raft: 100, fountain: 100, spill: 330 };
-const WET = { splash: 1, dunk: 1, sling: 1, gate: 1, shroud: 1, hose: 1, raft: 1, fountain: 1, spill: 1 };
-const CUTS = { frame: { cut: [[[-0.42, 1.38, 0], [0.4, 0.62, 0]], [[0.4, 1.36, 0], [-0.4, 0.66, 0]]], after: 70 }, gate: { cut: [[[-0.1, 0.45, -0.1], [-0.1, 0.24, 0.1]]], after: 26 }, sling: { cut: [[[-0.14, 0.82, 0.16], [0.14, 0.82, 0.16]]], after: 22 } };
+  splash: 34, dunk: 60, sling: 90, tank: 60, gate: 50, shroud: 210, hose: 110, raft: 100, fountain: 100, spill: 330 };
+const WET = { splash: 1, dunk: 1, sling: 1, tank: 1, gate: 1, shroud: 1, hose: 1, raft: 1, fountain: 1, spill: 1 };
+const CUTS = { frame: { cut: [[[-0.42, 1.38, 0], [0.4, 0.62, 0]], [[0.4, 1.36, 0], [-0.4, 0.66, 0]]], after: 70 }, gate: { cut: [[[-0.1, 0.45, -0.1], [-0.1, 0.24, 0.1]]], after: 26 }, tank: { cut: [[[0.03, 0.46, 0.187], [0.08, 0.3, 0.172]]], after: 34 }, sling: { cut: [[[-0.14, 0.82, 0.16], [0.14, 0.82, 0.16]]], after: 22 } };
 const jobs = {
   scenes: { w: 240, h: 160, q: 0.82, run: (p, id) => p.evaluate((o) => window.shoot(o), { w: 240, h: 160, scene: id, frames: WHEN[id], res: id in WET ? 112 : 88, spp: 1, ...CUTS[id] }) },
   envs: { w: 240, h: 160, q: 0.82, first: 'sphere', run: (p, id, i) => p.evaluate((o) => window.shoot(o), { w: 240, h: 160, scene: i ? null : 'sphere', fabric: 'cotton', env: id, frames: 170, res: 80, spp: 1 }) },

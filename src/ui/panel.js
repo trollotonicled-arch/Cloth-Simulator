@@ -121,7 +121,7 @@ export class Panel {
     const out = [], items = [];
     for (const g of [...new Set(FABRICS.map((f) => f.group))]) {
       const row = h('div', { class: 'swatches' });
-      FABRICS.forEach((f, i) => { if (f.group !== g) return; const b = h('button', { type: 'button', class: 'swatch', onclick: () => this.on.fabric(f.id) }, h('span', { class: 'weave', style: `--i:${i}` }), h('span', { class: 'name', text: f.name })); items.push([f.id, b]); row.append(b); });
+      FABRICS.forEach((f, i) => { if (f.group !== g) return; const b = h('button', { type: 'button', class: 'swatch', onclick: () => this.on.fabric(f.id) }, h('span', { class: 'weave', style: `--i:${i};--n:${FABRICS.length - 1}` }), h('span', { class: 'name', text: f.name })); items.push([f.id, b]); row.append(b); });
       out.push(h('h3', { text: g }), row);
     }
     this.syncers.push(() => items.forEach(([id, b]) => b.setAttribute('aria-pressed', id === S.fabric)));
@@ -138,7 +138,7 @@ export class Panel {
   }
 
   envs() {
-    const items = ENVIRONMENTS.map((e, i) => h('button', { type: 'button', class: 'card', onclick: () => this.on.env(e.id) }, h('span', { class: 'thumb env', style: `--i:${i}` }), h('span', { class: 'name', text: e.name })));
+    const items = ENVIRONMENTS.map((e, i) => h('button', { type: 'button', class: 'card', onclick: () => this.on.env(e.id) }, h('span', { class: 'thumb env', style: `--i:${i};--n:${ENVIRONMENTS.length - 1}` }), h('span', { class: 'name', text: e.name })));
     this.syncers.push(() => ENVIRONMENTS.forEach((e, i) => items[i].setAttribute('aria-pressed', e.id === S.env)));
     return h('div', { class: 'cards' }, ...items);
   }

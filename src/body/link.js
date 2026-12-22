@@ -11,7 +11,8 @@ export class BodyLink {
   constructor(sim, d, o, p = {}) {
     this.sim = sim; this.d = d; this.o = o; const h = (this.human = new Human(d, { at: o.at, yaw: o.yaw, surface: o.surface, activity: p.activity || o.activity, frozen: o.frozen }));
     if (o.drop && !o.frozen) { const { y, tilt, turn, wake } = o.drop, a = [Math.sin(tilt / 2), 0, 0, Math.cos(tilt / 2)], b = [0, Math.sin(turn / 2), 0, Math.cos(turn / 2)]; h.setParams(p); h.limp = true; h.state = 'down'; h.sit = 0; h.doll.tone = h.tone = 0.03; h.doll.root.on = h.assist = 0; h.doll.place([h.motion.origin[0], y, h.motion.origin[1] + 0.15], qmul(b, a)); h.skin.fresh = true; h.refresh(0); this.wake = wake; }
-    h.setParams(p); h.phys.trace = []; this.travel = 0; this.pool = []; this.box = null;
+    h.setParams(p); if (h.phys.asleep) { h.phys.met = 0.95; h.phys.upright = 0; h.phys.settle(45); }      // the scene opens in deep sleep
+    h.phys.trace = []; this.travel = 0; this.pool = []; this.box = null;
     // an even selection of skin points is enough for the cloth
     const cell = 0.0085, seen = new Map(), list = [], P = d.pos, max = sim.x.getMaxSkin(), key = (x, y, z) => (x + 512) * 1048576 + (y + 512) * 1024 + z + 512, inner = innerPoints(d);
     for (let i = 0; i < d.n && list.length < max; i++) {
@@ -20,6 +21,8 @@ export class BodyLink {
       if (near) continue; const k = key(a, b, c); if (!seen.has(k)) seen.set(k, []); seen.get(k).push(i); list.push(i);
     }
     this.points = Uint16Array.from(list);
+    // fingers and toes are thinner than the mesh of the cloth, so it meets them a little further out
+    this.pad = Float32Array.from(list, (i) => { const b = d.bones[d.bone[i * 4]]; return /^toe/.test(b) ? 0.009 : /^finger/.test(b) ? 0.006 : 0; });
   }
 
   // Places that scenes use to hang things on: the ring of a collar around the base of the neck.
@@ -44,8 +47,8 @@ export class BodyLink {
   }
 
   skin(first) {
-    const { sim, points } = this, { P, N } = this.human.skin, A = sim.SK0, B = sim.SK1, Q = sim.SKN, n = points.length * 4; if (!first) A.set(B.subarray(0, n));
-    for (let k = 0, o = 0; k < points.length; k++, o += 4) { const i = points[k] * 3; B[o] = P[i]; B[o + 1] = P[i + 1]; B[o + 2] = P[i + 2]; Q[o] = N[i]; Q[o + 1] = N[i + 1]; Q[o + 2] = N[i + 2]; } if (first) A.set(B.subarray(0, n));
+    const { sim, points, pad } = this, { P, N } = this.human.skin, A = sim.SK0, B = sim.SK1, Q = sim.SKN, n = points.length * 4; if (!first) A.set(B.subarray(0, n));
+    for (let k = 0, o = 0; k < points.length; k++, o += 4) { const i = points[k] * 3; const e = pad[k]; B[o] = P[i] + N[i] * e; B[o + 1] = P[i + 1] + N[i + 1] * e; B[o + 2] = P[i + 2] + N[i + 2] * e; Q[o] = N[i]; Q[o + 1] = N[i + 1]; Q[o + 2] = N[i + 2]; } if (first) A.set(B.subarray(0, n));
   }
 
   before(dt) {

@@ -430,14 +430,14 @@ export const SCENES = [
     build: () => ({ sheets: [], colliders: [] }),
   },
   {
-    id: 'scan', name: 'Body scan', dry: true, note: 'A slice through the whole body, as in a scanner. Move it with the Slice slider and change its direction under Body.',
-    fabric: 'jersey', env: 'studio', cam: { az: 22, el: 12, dist: 3.5, target: [0, 0.92, 0] }, size: 1, tool: 'grab',
+    id: 'scan', name: 'Body scan', dry: true, note: 'A slice through the whole body, as in a scanner. Move it with the slider, click a part to name it, and change the direction under Body.',
+    fabric: 'jersey', env: 'void', cam: { az: 22, el: 12, dist: 3.5, target: [0, 0.92, 0] }, size: 1, tool: 'inspect',
     person: { activity: 'stand', frozen: true }, set: { bodySex: 'f', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c', section: 'coronal', cut: 0.5 },
     build: () => ({ sheets: [], colliders: [] }),
   },
   {
     id: 'blanket', name: 'Asleep under a blanket', note: 'Slow heart, slow breath, slow brain waves. The blanket rises and falls with the chest and keeps the body warm.',
-    fabric: 'wool', color: '#8a5a44', env: 'window', cam: { az: 48, el: 24, dist: 3.1, target: [0, 0.55, 0.05] }, size: 1.5, tool: 'grab',
+    fabric: 'wool', color: '#8a5a44', env: 'window', cam: { az: -46, el: 27, dist: 3.2, target: [0.05, 0.5, 0.02] }, size: 1.5, tool: 'grab',
     person: { activity: 'sleep', surface: 0.42 }, set: { bodySex: 'f', skinTone: 0.2, hairColor: '#5a3a22', eyeColor: '#4d6b4a', wearColor: '#6f7f92', airTemp: 19 }, params: { friction: 0.8 },
     build: () => ({
       sheets: [{ kind: 'rect', w: 1.5, h: 1.62, map: flat(0.86, 0, 0.36) }],
@@ -446,7 +446,7 @@ export const SCENES = [
   },
   {
     id: 'cape', name: 'Cape in the wind', note: 'A cape hangs from the shoulders and moves with the body. Cut it, or make the person run.',
-    fabric: 'satin', color: '#9c1626', env: 'sunset', cam: { az: 128, el: 4, dist: 3.9, target: [0, 0.98, -0.2] }, size: 1.3, tool: 'knife', wind: { speed: 5, dir: 90, gust: 0.8, turb: 0.8 },
+    fabric: 'satin', color: '#9c1626', env: 'sunset', cam: { az: 128, el: 4, dist: 3.9, target: [0, 0.98, -0.2] }, size: 1.3, tool: 'knife', wind: { speed: 2.6, dir: 90, gust: 0.7, turb: 0.6 },
     person: { activity: 'stand', follow: { 1: 'chest' } }, set: { bodySex: 'm', skinTone: 0.3, hairColor: '#17100c', eyeColor: '#4b3320', wearColor: '#20242c' },
     build: (person) => {
       const W = 1.35, H = 1.3, n = 33, A = (i) => PI * (0.30 + (1.4 * i) / (n - 1)), ring = person ? person.collar(Array.from({ length: n }, (_, i) => A(i))) : Array.from({ length: n }, (_, i) => [sin(A(i)) * 0.09, 1.5, cos(A(i)) * 0.09]);

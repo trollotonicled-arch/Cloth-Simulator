@@ -11,8 +11,9 @@ export const LAYERS = ['Skin', 'Muscles', 'Vessels', 'Organs', 'Skeleton'];
 export class BodyView {
   constructor(r) { this.r = r; this.on = false; this.ready = false; this.look = { tone: 0.12, hair: '#2a1b12', iris: '#4a6b82', cloth: '#26303c', peel: 0, xray: 0, gain: 1, section: 'none', cut: 0.5, classes: [1, 1, 1, 1, 1] }; this.picked = -1; this.lens = [0.5, 0.5, 0]; }
 
+  // The programs are built with the first person, so that cloth scenes start without them.
   setQuality(D) {
-    const r = this.r, d = { ...D, PARTS: this.count || 112 }; this.D = D; this.pSkin = r.prog('skin', B.BODY_VS, B.SKIN_FS, D); this.pHair = r.prog('hair', B.BODY_VS, B.HAIR_FS, D); this.pEye = r.prog('eye', B.EYE_VS, B.EYE_FS, D); this.pInner = r.prog('anatomy', B.INNER_VS, B.INNER_FS, d);
+    this.D = D; if (!this.data) return; const r = this.r, d = { ...D, PARTS: this.count || 112 }; this.pSkin = r.prog('skin', B.BODY_VS, B.SKIN_FS, D); this.pHair = r.prog('hair', B.BODY_VS, B.HAIR_FS, D); this.pEye = r.prog('eye', B.EYE_VS, B.EYE_FS, D); this.pInner = r.prog('anatomy', B.INNER_VS, B.INNER_FS, d);
     this.pDepth = r.prog('body depth', B.BODY_VS, B.BODY_DEPTH_FS); this.pInDepth = r.prog('anatomy depth', B.INNER_VS, 'in vec3 vRest;' + B.PICK_FS.replace('in vec3 vRest; ', '').replace('uniform vec2 uPeel', 'uniform vec2 uPeel'), d);
     this.pRaySkin = r.prog('ray skin', B.BODY_VS, B.RAY_FS); this.pRayIn = r.prog('ray anatomy', B.INNER_VS, B.RAY_FS, d); this.pXray = r.prog('x-ray', FULLSCREEN_VS, B.XRAY_FS); this.pSlice = r.prog('section', B.SLICE_VS, B.SLICE_FS, d); this.pShell = r.prog('shell', B.BODY_VS, B.SHELL_FS);
   }
@@ -37,7 +38,7 @@ export class BodyView {
     // skin and cards in one set of buffers
     const pos = d.points(`skin.pos.${s}`), at = d.ints('skin.at'), bi = d.ints('skin.bone'), bw = d.ints('skin.weight'), arm = d.bones.map((b) => /^(upperarm|lowerarm|wrist|finger)/.test(b)), nr = at.length, cards = [`hair_${s}`, `brow_${s}`, 'lash'], cp = cards.map((k) => d.points(`${k}.pos.${s}`)), total = nr + cp.reduce((a, p) => a + p.length / 3, 0), rest = new Float32Array(total * 3), uv = new Float32Array(total * 2), hm = new Float32Array(total).fill(-1), idx = [];
     for (let i = 0; i < nr; i++) { rest.set(pos.subarray(at[i] * 3, at[i] * 3 + 3), i * 3); const a = at[i] * 4; hm[i] = 0; for (let k = 0; k < 4; k++) if (arm[bi[a + k]]) hm[i] += bw[a + k] / 255; } uv.set(d.floats('skin.uv')); for (let i = 1; i < nr * 2; i += 2) uv[i] = 1 - uv[i];
-    idx.push(d.ints('skin.tri')); let o = nr; const range = [[0, idx[0].length]]; cards.forEach((k, i) => { rest.set(cp[i], o * 3); uv.set(d.floats(`${k}.uv`), o * 2); const t = d.ints(`${k}.tri`), q = new Uint32Array(t.length); for (let j = 0; j < t.length; j++) q[j] = t[j] + o; range.push([range[i][0] + range[i][1], t.length]); idx.push(q); o += cp[i].length / 3; });
+    idx.push(d.ints('skin.tri')); g.tri = Uint16Array.from(idx[0]); let o = nr; const range = [[0, idx[0].length]]; cards.forEach((k, i) => { rest.set(cp[i], o * 3); uv.set(d.floats(`${k}.uv`), o * 2); const t = d.ints(`${k}.tri`), q = new Uint32Array(t.length); for (let j = 0; j < t.length; j++) q[j] = t[j] + o; range.push([range[i][0] + range[i][1], t.length]); idx.push(q); o += cp[i].length / 3; });
     const all = new Uint16Array(range[3][0] + range[3][1]); idx.forEach((t, i) => all.set(t, range[i][0])); g.range = range; g.total = total; g.nr = nr;
     g.vSkin = gl.createVertexArray(); gl.bindVertexArray(g.vSkin); g.dyn = buf(gl.ARRAY_BUFFER, total * 32, gl.DYNAMIC_DRAW); attr(0, 3, gl.FLOAT, false, 32, 0); attr(1, 3, gl.FLOAT, false, 32, 12); attr(2, 2, gl.FLOAT, false, 32, 24); buf(gl.ARRAY_BUFFER, uv); attr(3, 2, gl.FLOAT, false); buf(gl.ARRAY_BUFFER, rest); attr(4, 3, gl.FLOAT, false); buf(gl.ARRAY_BUFFER, hm); attr(5, 1, gl.FLOAT, false); buf(gl.ELEMENT_ARRAY_BUFFER, all); gl.bindVertexArray(null);
     let top = 0; for (let i = 1; i < pos.length; i += 3) top = Math.max(top, pos[i]); const H = (b) => info.head[d.at[b]]; g.height = top; g.headY = H('jaw')[1] - 0.05; g.eyes = info.eye.map((e, i) => [...H(['eye.L', 'eye.R'][i]), e[3] * 0.977]); g.wear = { uHip: H('upperleg01.L'), uKnee: H('lowerleg01.L'), uShoulder: H('upperarm01.L'), uElbow: H('lowerarm01.L'), uTop: s === 'f' ? 1 : 0 };
@@ -98,8 +99,8 @@ export class BodyView {
   eyes(p, u, L, st) { const gl = this.r.gl, M = this.state.M, d = this.data; const e = this.use(p, { ...u, uIris: hexToLinear(L.iris), uPupil: Math.min(0.8, st.pupil / 0.006), uLid: this.state.lid || 0 }); ['eye.L', 'eye.R'].forEach((b, i) => { const o = d.at[b] * 12; gl.uniform4fv(e.u.uRow.loc, M.subarray(o, o + 12)); gl.uniform4fv(e.u.uBall.loc, this.g.eyes[i]); this.tris(this.vEye, 0, this.nEye, gl.UNSIGNED_SHORT); }); }
 
   slice(vp, cu) {
-    const gl = this.r.gl, g = this.g, v = this.volumes(), a = { sagittal: 0, axial: 1, coronal: 2 }[this.look.section], S = g.dim.map((n) => n * this.data.vox), o = g.lo.slice(), b = (a + 1) % 3, c = (a + 2) % 3, U = [0, 0, 0], W = [0, 0, 0]; o[a] += S[a] * this.look.cut - 0.0002; U[b] = S[b]; W[c] = S[c];
-    bind(gl, 14, gl.TEXTURE_3D, v.id); bind(gl, 15, gl.TEXTURE_3D, v.depth); bind(gl, 4, gl.TEXTURE_3D, v.mix); this.use(this.pSlice, { uViewProj: vp, uO: o, uU: U, uW: W, uId: 14, uDepthV: 15, uTissue: 4, uLo: g.lo, uSize: S, uPartCol: this.partCols(), uKeyCol: cu.uKeyCol, uAvgIrr: cu.uAvgIrr, uTone: this.look.tone }); gl.bindVertexArray(this.r.vEmpty); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const gl = this.r.gl, g = this.g, v = this.volumes(), a = { sagittal: 0, axial: 1, coronal: 2 }[this.look.section], S = g.dim.map((n) => n * this.data.vox), o = g.lo.slice(), b = (a + 1) % 3, c = (a + 2) % 3, U = [0, 0, 0], W = [0, 0, 0]; o[a] += S[a] * this.look.cut - 0.0002; U[b] = S[b]; W[c] = S[c]; const root = this.data.at.root * 12;
+    bind(gl, 14, gl.TEXTURE_3D, v.id); bind(gl, 15, gl.TEXTURE_3D, v.depth); bind(gl, 4, gl.TEXTURE_3D, v.mix); this.use(this.pSlice, { uViewProj: vp, uO: o, uU: U, uW: W, uId: 14, uDepthV: 15, uTissue: 4, uLo: g.lo, uSize: S, uPartCol: this.partCols(), uKeyCol: cu.uKeyCol, uAvgIrr: cu.uAvgIrr, uTone: this.look.tone }); gl.uniform4fv(this.pSlice.u.uRow.loc, this.state.M.subarray(root, root + 12)); gl.bindVertexArray(this.r.vEmpty); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
   depth(vp) {
@@ -119,6 +120,13 @@ export class BodyView {
     const pass = (cls, only, ch) => { this.use(this.pRayIn, { ...u, uChannel: ch, uPartCol: this.partCols(only) }); this.eachClass(cls, (a, n) => this.tris(g.vIn, a, n, gl.UNSIGNED_INT)); };
     pass(0, () => true, [0, 1, 0, 0]); pass(1, (p) => p.base === 'lung', [0, 0, 1, 0]); pass(1, (p) => ['heart', 'liver', 'spleen', 'kidney', 'stomach'].includes(p.base), [0, 0, 0, 1]);
     gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, this.fOut); bind(gl, 0, gl.TEXTURE_2D, this.tRay); bind(gl, 1, gl.TEXTURE_2D, tex); this.use(this.pXray, { uThick: 0, uScene: 1, uLens: L.xray === 2 ? this.lens : [0.5, 0.5, 0], uAspect: w / h, uGain: L.gain, uTexel: [1 / w, 1 / h] }); gl.bindVertexArray(this.r.vEmpty); gl.drawArrays(gl.TRIANGLES, 0, 3); return this.tOut;
+  }
+
+  // The structure a ray meets on the plane of a cross-section, or -1.
+  pickSlice(eye, dir) {
+    const g = this.g; if (!this.on || !g || this.look.section === 'none') return -1; const o = this.data.at.root * 12, M = this.state.M, V = this.data.vox, back = (v, t) => [0, 1, 2].map((a) => { let s = 0; for (let r = 0; r < 3; r++) s += M[o + r * 4 + a] * (v[r] - (t ? M[o + r * 4 + 3] : 0)); return s; });
+    const e = back(eye, true), d = back(dir, false), n = this.cutPlane(), den = d[0] * n[0] + d[1] * n[1] + d[2] * n[2], t = -(e[0] * n[0] + e[1] * n[1] + e[2] * n[2] + n[3]) / den; if (!(t > 0)) return -1; this.ids ||= {}; const id = (this.ids[this.sex] ||= Uint8Array.from(this.data.ints(`vox.id.${this.sex}`)));
+    const q = [0, 1, 2].map((a) => Math.floor((e[a] + d[a] * t - g.lo[a]) / V)); if (q.some((v, a) => v < 0 || v >= g.dim[a])) return -1; const v = id[(q[2] * g.dim[1] + q[1]) * g.dim[0] + q[0]]; return v > 1 && v < 255 ? v - 2 : -1;
   }
 
   // Index of the structure under a point of the view (0..1, from the bottom left), or -1.

@@ -70,6 +70,8 @@ export class Rig {
     const pick = [], far = new Float32Array(n).fill(1e9), take = (i) => { pick.push(i); const q = p(i); for (let k = 0; k < n; k++) { const e = (d.pos[k * 3] - q[0]) ** 2 + (d.pos[k * 3 + 1] - q[1]) ** 2 + (d.pos[k * 3 + 2] - q[2]) ** 2; if (e < far[k]) far[k] = e; } };
     const scale = SEG.map((s) => (/foot/.test(s) ? 2.6 : /hand/.test(s) ? 1.3 : /head/.test(s) ? 1.35 : 1)), finger = (i) => d.bones[d.bone[i * 4]].startsWith('finger') && !/^finger[23]-[13]/.test(d.bones[d.bone[i * 4]]);
     take(0); while (pick.length < 150) { let b = 0, v = -1; for (let i = 0; i < n; i++) { const e = far[i] * scale[this.owner[i]] ** 2; if (e > v && !finger(i)) { v = e; b = i; } } take(b); }
+    // the hips rest on their back: make sure that points sit there
+    for (const [s, x, dir] of [[0, 1, -1], [0, -1, -1], [0, 1, 1], [0, -1, 1], [1, 0, -1]]) { let b = -1, v = -9; for (let i = 0; i < n; i++) { if (this.owner[i] !== s) continue; const q = vsub(p(i), this.seg[s].com), e = q[2] * dir - Math.abs(q[0] - x * 0.075) * 0.35; if (e > v) { v = e; b = i; } } if (b >= 0) take(b); }
     this.contacts = pick.map((i) => ({ i, s: this.owner[i], r: vsub(p(i), this.seg[this.owner[i]].com) }));
   }
 

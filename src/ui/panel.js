@@ -1,5 +1,5 @@
 // Builds the settings panel from the schema in settings.js and keeps it in step with the state.
-import { S, base, touch, TABS, TOOLS, PRINT_NAMES, CONDITIONS, LIQUIDS, presets, setPresets, snapshot } from './settings.js';
+import { S, base, touch, TABS, TOOLS, PRINT_NAMES, CONDITIONS, LIQUIDS, CLIMATES, hasPerson, sceneTools, presets, setPresets, snapshot } from './settings.js';
 import { SCENES } from '../sim/scenes.js';
 import { FABRICS } from '../fabrics.js';
 import { ENVIRONMENTS } from '../render/env.js';
@@ -19,14 +19,14 @@ export const h = (tag, props = {}, ...kids) => {
 let uid = 0;
 
 export class Panel {
-  // on: { change(key), scene(id), fabric(id), env(id), condition(c), action(name), image(file), preset(data) }
+  // on: { change(key), scene(id), fabric(id), env(id), condition(c), climate(c), deed(name), action(name), image(file), preset(data) }
   constructor(root, toolbar, on) { this.on = on; this.syncers = []; this.build(root); this.buildTools(toolbar); this.sync(); }
 
   sync() { for (const f of this.syncers) f(); }
   set(k, v) { S[k] = v; touch(k); this.on.change(k); this.sync(); }
 
   // ------------------------------------------------------------- controls
-  control(c) { return this[c.t](c); }
+  control(c) { const e = this[c.t](c); if (c.when) this.syncers.push(() => { e.hidden = !c.when(S); }); return e; }
 
   slider(c) {
     const id = `c${++uid}`, k = c.k, log = c.log, scale = c.scale || 1, dp = c.dp ?? 2;
@@ -92,6 +92,7 @@ export class Panel {
         if (s.title) sec.append(h('h2', {}, h('span', { text: s.title }), s.reset ? h('button', { type: 'button', class: 'link', text: 'Reset to preset', onclick: () => this.on.action('resetFabric') }) : null));
         if (s.custom) sec.append(...[this[s.custom]()].flat());
         for (const c of s.items || []) sec.append(this.control(c));
+        if (s.person) this.syncers.push(() => { sec.hidden = !hasPerson(); });
         page.append(sec);
       }
       this.pages[t.id] = { tab, page }; tabs.append(tab); body.append(page);
@@ -105,16 +106,17 @@ export class Panel {
     bar.append(...this.toolBtns);
     const opt = document.getElementById('toolopts');
     const groups = TOOLS.map((t) => { const g = h('div', { class: 'opts' }, ...t.items.map((c) => this.control(c))); opt.append(g); return g; });
+    this.syncers.push(() => { const show = sceneTools(); bar.classList.toggle('many', show.length > 10); TOOLS.forEach((t, i) => { this.toolBtns[i].hidden = !show.includes(t); }); });
     this.syncers.push(() => TOOLS.forEach((t, i) => { const on = t.id === S.tool; this.toolBtns[i].setAttribute('aria-pressed', on); groups[i].hidden = !on; if (on) opt.hidden = !t.items.length; }));
   }
 
   // ------------------------------------------------------------- galleries
   scenes() {
     const cards = SCENES.map((c, i) => h('button', { type: 'button', class: 'card', title: c.note, onclick: () => this.on.scene(c.id) }, h('span', { class: 'thumb', style: `--i:${i};--n:${SCENES.length - 1}` }), h('span', { class: 'name', text: c.name })));
-    const group = (name, wet) => [h('h3', { text: name }), h('div', { class: 'cards' }, ...cards.filter((_, i) => !!SCENES[i].wet === wet))];
+    const kind = (c) => (c.person ? 'body' : c.wet ? 'water' : 'cloth'), group = (name, k) => [h('h3', { text: name }), h('div', { class: 'cards' }, ...cards.filter((_, i) => kind(SCENES[i]) === k))];
     const note = h('p', { class: 'note' });
     this.syncers.push(() => { SCENES.forEach((c, i) => { cards[i].setAttribute('aria-pressed', c.id === S.scene); if (c.id === S.scene) note.textContent = c.note; }); });
-    return [note, ...group('Water', true), ...group('Cloth', false), this.toggle({ k: 'keepLook', label: 'Keep my fabric, liquid and light when switching' })];
+    return [note, ...group('Body', 'body'), ...group('Water', 'water'), ...group('Cloth', 'cloth'), this.toggle({ k: 'keepLook', label: 'Keep my fabric, liquid and light when switching' })];
   }
 
   fabrics() {
@@ -149,6 +151,31 @@ export class Panel {
     const chips = LIQUIDS.map((l) => h('button', { type: 'button', class: 'chip', text: l.name, onclick: () => this.on.liquid(l.id) }));
     this.syncers.push(() => LIQUIDS.forEach((l, i) => chips[i].setAttribute('aria-pressed', l.id === S.liquid)));
     return h('div', { class: 'chips' }, ...chips);
+  }
+
+  // ---------------------------------------------------------------- body
+  nobody() {
+    const box = h('div', {}, h('p', { class: 'note', text: 'Nobody is in this scene. Open one with a person: their heart, breath, nerves, muscles and body heat run live and act on each other.' }), h('div', { class: 'inline' }, h('button', { type: 'button', class: 'btn primary', text: 'Meet the living person', onclick: () => this.on.scene('living') })));
+    this.syncers.push(() => { box.parentElement && (box.parentElement.hidden = hasPerson()); }); return box;
+  }
+  person() {
+    const colour = (k, label) => { const i = h('input', { type: 'color', 'aria-label': label, oninput: () => this.set(k, i.value) }); this.syncers.push(() => { i.value = S[k]; }); return h('label', { class: 'colour' }, i, h('span', { text: label })); };
+    const chips = [['f', 'Woman'], ['m', 'Man']].map(([k, n]) => [k, h('button', { type: 'button', class: 'chip', text: n, onclick: () => this.set('bodySex', k) })]); this.syncers.push(() => chips.forEach(([k, b]) => b.setAttribute('aria-pressed', S.bodySex === k)));
+    return [h('div', { class: 'chips' }, ...chips.map(([, b]) => b)), h('div', { class: 'colours' }, colour('hairColor', 'Hair'), colour('eyeColor', 'Eyes'), colour('wearColor', 'Clothes'))];
+  }
+  deeds() {
+    const make = (id, text) => h('button', { type: 'button', class: 'chip', text, onclick: () => this.on.deed(id) }), breath = make('breath', 'Hold breath'), limp = make('limp', 'Go limp');
+    this.live = (b) => { const s = b ? [b.holding, b.limp] : [false, false]; breath.textContent = s[0] ? 'Breathe again' : 'Hold breath'; limp.textContent = s[1] ? 'Take hold again' : 'Go limp'; breath.setAttribute('aria-pressed', s[0]); limp.setAttribute('aria-pressed', s[1]); };
+    return h('div', { class: 'chips' }, make('startle', 'Startle'), breath, make('eat', 'Eat a meal'), make('drink', 'Drink water'), limp);
+  }
+  layers() {
+    const row = h('div', { class: 'chips' }, ...['Skin', 'Muscles', 'Vessels', 'Organs', 'Skeleton'].map((n, i) => { const b = h('button', { type: 'button', class: 'chip', text: n, onclick: () => this.set('peel', i) }); this.syncers.push(() => b.setAttribute('aria-pressed', Math.abs(S.peel - i) < 0.05)); return b; }));
+    return [row, this.slider({ k: 'peel', label: 'Layers', min: 0, max: 4, dp: 1, tip: 'Peels from the top down: skin, muscles, vessels, organs, then only the skeleton.' })];
+  }
+  climates() { return h('div', { class: 'chips' }, ...CLIMATES.map((c) => { const b = h('button', { type: 'button', class: 'chip', text: c.name, onclick: () => this.on.climate(c) }); this.syncers.push(() => b.setAttribute('aria-pressed', Object.entries(c.set).every(([k, v]) => S[k] === v))); return b; })); }
+  bodynote() {
+    const link = (href, text) => h('a', { href, text, target: '_blank', rel: 'noopener' });
+    return [h('p', { class: 'note', text: 'A simplified teaching model of a healthy, invented adult. It is not medical advice.' }), h('p', { class: 'note' }, 'Anatomy: BodyParts3D \u00a9 The Database Center for Life Science, modified by ', link('https://github.com/MervinR07/open-anatomy-3d', 'open-anatomy-3d'), ' and further changed here, ', link('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'), '. Body and hair: MakeHuman, CC0.')];
   }
 
   // A round pad. Drag to aim; the sliders below it do the same from the keyboard.

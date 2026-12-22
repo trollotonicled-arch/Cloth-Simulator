@@ -10,11 +10,17 @@ export const LOOK_KEYS = ['color', 'color2', 'color3', 'print', 'printSize', 'ro
   'opacity', 'weaveDepth', 'threadScale', 'fuzz', 'slub', 'crumple', 'hem', 'thickness', 'fray'];
 export const LIGHT_KEYS = ['env', 'keyAz', 'keyEl', 'keyPower', 'keySize', 'ambient'];
 export const LIQUID_KEYS = ['waterColor', 'clarity', 'ior', 'cloudy', 'scatterColor', 'foam', 'foamColor', 'caustics'];
+// What the person is and does goes to the solver; how they look goes to the renderer.
+export const BODY_KEYS = ['bodySex', 'activity', 'bodyPace', 'tone', 'softness', 'airTemp', 'humidity', 'altitude', 'bodyClock', 'followEyes'];
+export const BODY_LOOK_KEYS = ['skinTone', 'hairColor', 'eyeColor', 'wearColor', 'peel', 'showBones', 'showOrgans', 'showMuscles', 'showVessels', 'xray', 'xrayGain', 'section', 'cut'];
+const PERSON = { bodySex: 'm', skinTone: 0.14, hairColor: '#2a1b12', eyeColor: '#4a6b82', wearColor: '#26303c' };
+const BODY = { bodyPace: 9, tone: 1, softness: 1, airTemp: 25, humidity: 45, altitude: 0, bodyClock: 10, followEyes: true, peel: 0, showBones: true, showOrgans: true, showMuscles: true, showVessels: true, xray: '0', xrayGain: 1, section: 'none', cut: 0.5 };
 const AIR = ['windSpeed', 'windDir', 'windLift', 'gust', 'turb', 'turbScale'];
 
 export const S = {
   ...DEFAULTS,
   liquid: 'water', waterColor: '#9fd6e0', clarity: 1.4, ior: 1.33, cloudy: 0, scatterColor: '#ffffff', foam: 1, foamColor: '#f4f8fa', caustics: 1, waterDetail: '1',
+  ...PERSON, ...BODY, activity: 'stand', monitor: true, lensSize: 0.17, pushForce: 140, pinchSize: 0.022,
   scene: 'veil', fabric: 'chiffon', res: 'auto', keepLook: false,
   color: '#ece6da', color2: '#f7dcc3', color3: '#7a3a12', print: 'solid', printSize: 0.2, threadScale: 1,
   env: 'gallery', keyAz: 0, keyEl: 45, keyPower: 3, keySize: 6, ambient: 1,
@@ -80,7 +86,27 @@ export function applyScene(id) {
     ...flow, substeps: fabricById(S.fabric).phys.substeps ?? DEFAULTS.substeps, gravity: DEFAULTS.gravity, damp: DEFAULTS.damp, floor: true, floorFriction: DEFAULTS.floorFriction, tear: false, tearLimit: fabricById(S.fabric).phys.tearLimit, tearRate: DEFAULTS.tearRate,
     windSpeed: w.speed || 0, windDir: w.dir || 0, windLift: 0, gust: w.gust ?? DEFAULTS.gust, turb: w.turb ?? 0, turbScale: DEFAULTS.turbScale, ...(c.params || {}),
   });
+  if (c.ball) put(c.ball);
+  if (c.person) {
+    const set = { ...PERSON, ...BODY, activity: c.person.activity, ...c.set };
+    for (const k in PERSON) if (touched.has(k)) delete set[k];      // choices about the person survive a change of scene
+    put(set);
+  }
 }
+
+// Weather and places that the body has to answer to.
+export const CLIMATES = [
+  { id: 'mild', name: 'Mild room', set: { airTemp: 25, humidity: 45, altitude: 0 } },
+  { id: 'cold', name: 'Cold snap', set: { airTemp: 2, humidity: 70, altitude: 0 } },
+  { id: 'heat', name: 'Heat wave', set: { airTemp: 40, humidity: 35, altitude: 0 } },
+  { id: 'humid', name: 'Tropics', set: { airTemp: 33, humidity: 90, altitude: 0 } },
+  { id: 'peak', name: 'High mountain', set: { airTemp: 8, humidity: 40, altitude: 4500 } },
+];
+export const applyClimate = (c) => put(c.set);
+export const ACTIVITIES = [['stand', 'Stand'], ['walk', 'Walk or run'], ['squat', 'Squats'], ['jacks', 'Jumping jacks'], ['stretch', 'Stretch'], ['lie', 'Lie down'], ['sleep', 'Sleep']];
+export const hasPerson = () => !!sceneById(S.scene).person;
+// Tools that have something to work on in this scene.
+export const sceneTools = () => { const c = sceneById(S.scene), cloth = !(c.dry && c.person); return TOOLS.filter((t) => (t.body ? !!c.person : t.cloth ? cloth : true)); };
 
 export const CONDITIONS = [
   { id: 'still', name: 'Still air', set: { gravity: 9.81, damp: 0.12, windSpeed: 0, gust: 0.5, turb: 0 } },
@@ -125,11 +151,12 @@ const defaults = { ...S };
 const clean = (o) => {
   const r = {};
   if (o && typeof o === 'object') for (const k in defaults) if (k in o && (typeof o[k] === typeof defaults[k] || k === 'res') && (typeof o[k] !== 'number' || Number.isFinite(o[k])) && !TRANSIENT.has(k)) r[k] = o[k];
-  for (const k of ['color', 'color2', 'color3', 'waterColor', 'scatterColor', 'foamColor']) if (r[k] && !/^#[0-9a-f]{6}$/i.test(r[k])) delete r[k];
+  for (const k of ['color', 'color2', 'color3', 'waterColor', 'scatterColor', 'foamColor', 'hairColor', 'eyeColor', 'wearColor']) if (r[k] && !/^#[0-9a-f]{6}$/i.test(r[k])) delete r[k];
   if (r.scene && !SCENES.some((x) => x.id === r.scene)) delete r.scene;
   if (r.fabric && !FABRICS.some((x) => x.id === r.fabric)) delete r.fabric;
   if (r.liquid && !LIQUIDS.some((x) => x.id === r.liquid)) delete r.liquid;
   if (r.env && !ENVIRONMENTS.some((x) => x.id === r.env)) delete r.env;
+  for (const [k, l] of [['bodySex', ['m', 'f']], ['activity', ACTIVITIES.map((a) => a[0])], ['xray', ['0', '1', '2']], ['section', ['none', 'sagittal', 'axial', 'coronal']]]) if (k in r && !l.includes(r[k])) delete r[k];
   if (r.print === 'image') r.print = 'solid';      // an uploaded picture is not part of the settings
   return r;
 };
@@ -170,6 +197,7 @@ const se = (k, label, opts, tip) => ({ t: 'select', k, label, opts, tip });
 const co = (k, label) => ({ t: 'colour', k, label });
 const bt = (label, act) => ({ t: 'button', label, act });
 
+const CUT = sl('cut', 'Slice position', 0, 1, { unit: '%', scale: 100, dp: 0, when: (s) => s.section !== 'none' });
 export const PRINT_NAMES = { solid: 'Solid', stripes: 'Stripes', pinstripe: 'Pinstripe', gingham: 'Gingham', tartan: 'Tartan', dots: 'Dots', checker: 'Checker', chevron: 'Chevron', grid: 'Grid', damask: 'Damask', floral: 'Floral', ombre: 'Ombre', tiedye: 'Tie-dye', image: 'Your image' };
 
 export const TABS = [
@@ -212,6 +240,25 @@ export const TABS = [
       sl('selfThick', 'Gap between layers', 0.002, 0.014, { unit: 'mm', scale: 1000, dp: 1 }), sl('thick', 'Gap to objects', 0.001, 0.012, { unit: 'mm', scale: 1000, dp: 1 }),
     ] },
     { title: 'Damping', items: [sl('damp', 'Motion', 0, 4, { unit: '/s' }), sl('bendDamp', 'Folding', 0, 0.05, { dp: 3 }), sl('stretchDamp', 'Stretching', 0, 0.02, { dp: 4 }), sl('vmax', 'Speed limit', 2, 30, { unit: 'm/s', dp: 0 })] },
+  ] },
+  { id: 'body', name: 'Body', sections: [
+    { custom: 'nobody' },
+    { title: 'Person', person: true, custom: 'person', items: [sl('skinTone', 'Skin tone', 0, 1), se('activity', 'Activity', ACTIVITIES), sl('bodyPace', 'Pace', 1, 16, { unit: 'km/h', dp: 1, tip: 'Walking turns into running at about 8 km/h.', when: (s) => s.activity === 'walk' })] },
+    { title: 'Try something', person: true, custom: 'deeds' },
+    { title: 'Look inside', person: true, custom: 'layers', items: [
+      tg('showMuscles', 'Muscles'), tg('showVessels', 'Blood vessels'), tg('showOrgans', 'Organs and nerves'), tg('showBones', 'Bones'),
+      se('xray', 'X-ray', [['0', 'Off'], ['1', 'Whole picture'], ['2', 'Lens at the pointer']]), sl('xrayGain', 'X-ray exposure', 0.4, 2.5, { log: true, unit: '\u00d7', when: (s) => s.xray !== '0' }), sl('lensSize', 'Lens size', 0.06, 0.45, { unit: '%', scale: 100, dp: 0, when: (s) => s.xray === '2' }),
+      se('section', 'Slice', [['none', 'Off'], ['sagittal', 'Left to right'], ['axial', 'Feet to head'], ['coronal', 'Back to front']], 'Shows a cut through the resting body, as in a scanner.'), CUT,
+    ] },
+    { title: 'Surroundings', person: true, custom: 'climates', items: [
+      sl('airTemp', 'Air temperature', -10, 48, { unit: '\u00b0C', dp: 0 }), sl('humidity', 'Humidity', 5, 100, { unit: '%', dp: 0 }), sl('altitude', 'Altitude', 0, 6500, { unit: 'm', dp: 0 }),
+      sl('bodyClock', 'Slow processes run', 1, 60, { log: true, unit: '\u00d7', dp: 0, tip: 'Heat, digestion and water balance take minutes to hours. This speeds them up. Heartbeat and breath stay in real time.' }),
+    ] },
+    { title: 'Body', person: true, items: [
+      sl('tone', 'Muscle tone', 0, 1.5, { unit: '%', scale: 100, dp: 0, tip: 'Below about 35% the legs no longer carry the body.' }), sl('softness', 'Softness', 0, 2.5, { unit: '\u00d7', dp: 1 }),
+      tg('followEyes', 'Looks at you'), tg('monitor', 'Show the vitals monitor'),
+    ] },
+    { person: true, custom: 'bodynote' },
   ] },
   { id: 'water', name: 'Water', sections: [
     { title: 'Liquid', custom: 'liquids', items: [
@@ -265,13 +312,16 @@ export const TABS = [
 
 const layers = se('cutLayers', 'Cuts', [['all', 'Every layer'], ['front', 'Front layer']]);
 export const TOOLS = [
-  { id: 'grab', key: 'G', name: 'Grab', hint: 'Drag the cloth to pull it. Drag the background to look around.', items: [sl('grabSize', 'Grip size', 0.012, 0.25, { log: true, unit: 'cm', scale: 100, dp: 1 })] },
-  { id: 'knife', key: 'C', name: 'Cut', hint: 'Drag across the cloth to cut it. Right-drag or use two fingers to look around.', items: [layers] },
-  { id: 'line', key: 'X', name: 'Straight cut', hint: 'Drag a line and let go to cut along it.', items: [layers] },
-  { id: 'punch', key: 'H', name: 'Punch', hint: 'Click to cut a shape out of the cloth.', items: [se('shape', 'Shape', [['circle', 'Circle'], ['square', 'Square'], ['star', 'Star'], ['heart', 'Heart']]), sl('punchSize', 'Size', 0.025, 0.4, { log: true, unit: 'cm', scale: 200, dp: 0 }), layers] },
-  { id: 'seal', key: 'E', name: 'Seal', hint: 'Brush along a cut to close it again. Open cuts are outlined.', items: [sl('sealSize', 'Brush', 0.01, 0.12, { log: true, unit: 'cm', scale: 200, dp: 0 }), bt('Seal every cut', 'sealAll')] },
-  { id: 'pin', key: 'P', name: 'Pin', hint: 'Click the cloth to pin it in place, or click a pin to release it.', items: [sl('pinSize', 'Pin size', 0.008, 0.2, { log: true, unit: 'cm', scale: 100, dp: 1 }), bt('Release all pins', 'unpinAll')] },
+  { id: 'grab', key: 'G', name: 'Grab', hint: 'Drag cloth, or an arm or leg, to pull it. Drag the background to look around.', items: [sl('grabSize', 'Grip size', 0.012, 0.25, { log: true, unit: 'cm', scale: 100, dp: 1 })] },
+  { id: 'knife', key: 'C', cloth: true, name: 'Cut', hint: 'Drag across the cloth to cut it. Right-drag or use two fingers to look around.', items: [layers] },
+  { id: 'line', key: 'X', cloth: true, name: 'Straight cut', hint: 'Drag a line and let go to cut along it.', items: [layers] },
+  { id: 'punch', key: 'H', cloth: true, name: 'Punch', hint: 'Click to cut a shape out of the cloth.', items: [se('shape', 'Shape', [['circle', 'Circle'], ['square', 'Square'], ['star', 'Star'], ['heart', 'Heart']]), sl('punchSize', 'Size', 0.025, 0.4, { log: true, unit: 'cm', scale: 200, dp: 0 }), layers] },
+  { id: 'seal', key: 'E', cloth: true, name: 'Seal', hint: 'Brush along a cut to close it again. Open cuts are outlined.', items: [sl('sealSize', 'Brush', 0.01, 0.12, { log: true, unit: 'cm', scale: 200, dp: 0 }), bt('Seal every cut', 'sealAll')] },
+  { id: 'pin', key: 'P', cloth: true, name: 'Pin', hint: 'Click the cloth to pin it in place, or click a pin to release it.', items: [sl('pinSize', 'Pin size', 0.008, 0.2, { log: true, unit: 'cm', scale: 100, dp: 1 }), bt('Release all pins', 'unpinAll')] },
   { id: 'pour', key: 'W', name: 'Pour water', hint: 'Hold to pour water. It works in every scene.', items: [se('pourFrom', 'From', [['above', 'Above'], ['hose', 'The camera']]), sl('pourSize', 'Width', 0.008, 0.05, { log: true, unit: 'cm', scale: 200, dp: 1 }), sl('pourSpeed', 'Speed', 0.3, 7, { log: true, unit: 'm/s', dp: 1 }), bt('Drain', 'drain')] },
-  { id: 'blow', key: 'B', name: 'Blow', hint: 'Hold to blow air at the cloth.', items: [sl('blowPower', 'Strength', 3, 60, { log: true, unit: 'm/s', dp: 0 })] },
+  { id: 'blow', key: 'B', name: 'Blow', hint: 'Hold to blow air.', items: [sl('blowPower', 'Strength', 3, 60, { log: true, unit: 'm/s', dp: 0 })] },
+  { id: 'push', key: 'J', name: 'Push', body: true, hint: 'Press on the body. Hold and drag to lean on it.', items: [sl('pushForce', 'Force', 20, 600, { log: true, unit: 'N', dp: 0 })] },
+  { id: 'pinch', key: 'K', name: 'Pinch', body: true, hint: 'Pinch a fold of skin and pull. The nearest limb pulls away.', items: [sl('pinchSize', 'Fold', 0.012, 0.04, { log: true, unit: 'cm', scale: 200, dp: 1 })] },
+  { id: 'inspect', key: 'L', name: 'Inspect', body: true, hint: 'Click a structure to see what it is. Drag to look around.', items: [sl('peel', 'Layers', 0, 4, { dp: 1, tip: '0 skin, 1 muscles, 2 vessels, 3 organs, 4 bones', when: (s) => s.section === 'none' }), CUT] },
   { id: 'ball', key: 'T', name: 'Throw ball', hint: 'Click to throw a ball at that spot.', items: [sl('ballSize', 'Size', 0.03, 0.22, { log: true, unit: 'cm', scale: 200, dp: 0 }), sl('ballMass', 'Weight', 0.05, 30, { log: true, unit: 'kg', dp: 1 }), sl('ballSpeed', 'Speed', 1, 14, { unit: 'm/s', dp: 0 })] },
 ];

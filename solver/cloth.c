@@ -1214,7 +1214,7 @@ INLINE void friction(int i, vec3 n, vec3 sv, float depth, float mu) {
 
 static void solveContacts(float dt, float f, float df) {
   float th = PR[PR_THICK];
-  float mu = PR[PR_FRICTION], muF = PR[PR_FLOORFRIC];
+  float mu = PR[PR_FRICTION], muF = PR[PR_FLOORFRIC], ts = th + f_min(0.22f * PR[PR_SPACING], 0.0055f);      // a wider gap on the body keeps fingers and toes from showing between the points of the cloth
   int fl = PR[PR_FLOOR] > 0.5f;
   float fy = th * 0.6f;
   for (int i = 0; i < nV; i++) {
@@ -1237,8 +1237,14 @@ static void solveContacts(float dt, float f, float df) {
     }
     if (nSkin && SKM[i].w > 0) {
       vec3 n = v3(SKP[i].x, SKP[i].y, SKP[i].z), m = v3(SKM[i].x, SKM[i].y, SKM[i].z);
-      float d = n.x * P[i].x + n.y * P[i].y + n.z * P[i].z - SKP[i].w - d3(n, m) * (f - skAt) - th;
-      if (d < 0) { float c = f_max(d, -0.006f); P[i].x -= n.x * c; P[i].y -= n.y * c; P[i].z -= n.z * c; friction(i, n, mul3(m, df), -c, mu); }
+      float d = n.x * P[i].x + n.y * P[i].y + n.z * P[i].z - SKP[i].w - d3(n, m) * (f - skAt) - ts;
+      if (d < 0) {
+        float c = f_max(d, -0.006f), was = n.x * Q[i].x + n.y * Q[i].y + n.z * Q[i].z - SKP[i].w - d3(n, m) * (f - df - skAt) - ts;
+        P[i].x -= n.x * c; P[i].y -= n.y * c; P[i].z -= n.z * c;
+        // a point that was already too deep is moved out without gaining speed
+        if (was < 0) { float e = f_max(was, c); Q[i].x -= n.x * e; Q[i].y -= n.y * e; Q[i].z -= n.z * e; }
+        friction(i, n, mul3(m, df), -c, mu);
+      }
     }
     if (fl && P[i].y < fy) {
       float d = fy - P[i].y;

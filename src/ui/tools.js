@@ -32,13 +32,15 @@ export class Tools {
   local(e) { const r = this.el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
   ray(p) { return this.app.camera.ray((p[0] / this.w) * 2 - 1, 1 - (p[1] / this.h) * 2); }
 
-  // Nearest triangle under a screen point.
-  pick(p) {
-    const m = this.app.mesh(); if (!m.P) return null;
-    const o = this.app.camera.eye, d = this.ray(p), { P, tri: t, nt } = m;
+  // Nearest triangle of the cloth, of the person, or of either under a screen point.
+  pick(p) { const m = this.app.mesh(); return m.P ? this.hit(p, m.P, m.tri, m.nt, 4) : null; }
+  pickBody(p) { const m = this.app.body?.(); return m ? this.hit(p, m.P, m.tri, m.tri.length / 3, 8) : null; }
+  pickAny(p) { const a = this.pick(p), b = this.pickBody(p); return b && (!a || b.t < a.t) ? { ...b, body: true } : a; }
+  hit(p, P, t, nt, W) {
+    const o = this.app.camera.eye, d = this.ray(p);
     let best = 1e9;
     for (let i = 0; i < nt * 3; i += 3) {
-      const a = t[i] * 4, b = t[i + 1] * 4, c = t[i + 2] * 4, ax = P[a], ay = P[a + 1], az = P[a + 2];
+      const a = t[i] * W, b = t[i + 1] * W, c = t[i + 2] * W, ax = P[a], ay = P[a + 1], az = P[a + 2];
       const e1x = P[b] - ax, e1y = P[b + 1] - ay, e1z = P[b + 2] - az, e2x = P[c] - ax, e2y = P[c + 1] - ay, e2z = P[c + 2] - az;
       const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x, det = e1x * px + e1y * py + e1z * pz;
       if (det > -1e-14 && det < 1e-14) continue;
@@ -70,7 +72,7 @@ export class Tools {
 
   move(e) {
     const p = this.local(e);
-    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (['punch', 'seal', 'pin', 'ball', 'blow', 'pour'].includes(S.tool)) this.app.wake(); return; }
+    if (!this.pointers.has(e.pointerId)) { this.hover = p; if (S.xray === '2' || ['punch', 'seal', 'pin', 'ball', 'blow', 'pour'].includes(S.tool)) this.app.wake(); return; }
     this.pointers.set(e.pointerId, p); this.hover = p;
     const c = this.app.camera, dx = p[0] - (this.last?.[0] ?? p[0]), dy = p[1] - (this.last?.[1] ?? p[1]);
     switch (this.mode) {
@@ -83,6 +85,8 @@ export class Tools {
         this.gesture = { m, d }; break;
       }
       case 'grab': this.app.send({ type: 'drag', p: this.atDepth(p, this.depth) }); break;
+      case 'hold': case 'pinch': this.app.send({ type: 'body', do: 'drag', p: this.atDepth(p, this.depth) }); break;
+      case 'push': this.press(p); break;
       case 'cut': for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) this.slice(this.local(q)); break;
       case 'line': this.lineEnd = p; break;
       case 'seal': this.brush(p); break;
@@ -98,6 +102,7 @@ export class Tools {
     if (this.mode === 'gesture') { if (!this.pointers.size) this.mode = null; this.gesture = null; return; }
     if (this.mode === 'line' && !cancelled) this.path([this.lineStart, this.lineEnd], 1);
     if (this.mode === 'punch' && !cancelled) this.stamp(this.hover);
+    if (this.tap && !cancelled && Math.hypot(this.hover[0] - this.tap[0], this.hover[1] - this.tap[1]) < 6) this.app.inspect(this.tap);
     this.cancel();
     if (e.pointerType !== 'mouse') this.hover = null;
     this.app.wake();
@@ -105,31 +110,40 @@ export class Tools {
 
   cancel() {
     if (this.mode === 'grab') this.app.send({ type: 'drop' });
+    if (['hold', 'push', 'pinch'].includes(this.mode)) this.app.send({ type: 'body', do: 'release' });
     if (this.mode === 'blow') this.app.send({ type: 'blow', on: false });
     if (this.mode === 'pour') this.app.send({ type: 'pour', on: false });
     if (this.mode === 'cut') this.app.send({ type: 'cutEnd' });
     if (this.mode === 'seal') this.app.send({ type: 'sealEnd' });
-    this.mode = null; this.lineStart = this.cutLast = null;
+    this.mode = null; this.lineStart = this.cutLast = this.tap = null;
   }
 
   wheel(e) {
     e.preventDefault();
     const d = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 30 : 1)));
-    if (this.mode === 'grab') { this.depth = Math.min(8, Math.max(0.2, this.depth * Math.exp(-d * 0.001))); this.app.send({ type: 'drag', p: this.atDepth(this.last, this.depth) }); }
+    if (['grab', 'hold', 'pinch'].includes(this.mode)) { const p = this.atDepth(this.last, (this.depth = Math.min(8, Math.max(0.2, this.depth * Math.exp(-d * 0.001))))); this.app.send(this.mode === 'grab' ? { type: 'drag', p } : { type: 'body', do: 'drag', p }); }
     else this.app.camera.zoom(Math.exp(d * 0.0014 * (e.ctrlKey ? 5 : 1)));
     this.app.wake();
   }
 
   // Double-click with the grab tool looks at that spot and focuses the lens there.
-  focus(e) { if (S.tool !== 'grab' && !this.app.locked()) return; const q = this.pick(this.local(e)); if (q) { this.app.camera.goal.target = q.p; this.app.wake(); } }
+  focus(e) { if (S.tool !== 'grab' && !this.app.locked()) return; const q = this.pickAny(this.local(e)); if (q) { this.app.camera.goal.target = q.p; this.app.wake(); } }
 
   // ---------------------------------------------------------------- tools
   grab(p) {
-    const q = this.pick(p);
+    const q = this.pickAny(p);
     if (!q) { this.mode = 'orbit'; return; }
-    this.mode = 'grab'; this.depth = this.app.camera.depth(q.p);
-    this.app.send({ type: 'grab', p: q.p, r: S.grabSize });
+    this.mode = q.body ? 'hold' : 'grab'; this.depth = this.app.camera.depth(q.p);
+    this.app.send(q.body ? { type: 'body', do: 'hold', p: q.p } : { type: 'grab', p: q.p, r: S.grabSize });
   }
+  // The hand follows the body once it has touched it, even if the pointer slides past the edge.
+  push(p) { if (this.pickBody(p)) { this.mode = 'push'; this.press(p); } else this.mode = 'orbit'; }
+  press(p) { const q = this.pickBody(p); if (q) this.app.send({ type: 'body', do: 'push', p: q.p, dir: this.ray(p), r: 0.035, force: S.pushForce }); }
+  pinch(p) {
+    const q = this.pickBody(p); if (!q) { this.mode = 'orbit'; return; }
+    this.mode = 'pinch'; this.depth = this.app.camera.depth(q.p); this.app.send({ type: 'body', do: 'pinch', p: q.p, across: this.app.camera.axes()[0], size: S.pinchSize });
+  }
+  inspect(p) { this.mode = 'orbit'; this.tap = p; }
   knife(p) { this.mode = 'cut'; this.app.send({ type: 'cutBegin', front: S.cutLayers === 'front' }); this.cutLast = p; this.trail.push({ p, t: performance.now(), start: true }); }
   slice(p) {
     const a = this.cutLast; if (!a || Math.hypot(p[0] - a[0], p[1] - a[1]) < 3) return;
@@ -161,7 +175,7 @@ export class Tools {
   pin(p) { const q = this.pick(p); if (q) this.app.send({ type: 'pin', p: q.p, r: S.pinSize, mode: 0 }); else this.mode = 'orbit'; }
   blow(p) { this.mode = 'blow'; this.puff(p); }
   puff(p) { this.app.send({ type: 'blow', on: true, o: this.app.camera.eye, d: this.ray(p), speed: S.blowPower }); }
-  pour(p) { this.mode = 'pour'; const q = this.pick(p); this.depth = q ? this.app.camera.depth(q.p) : this.app.camera.depth(this.app.camera.now.target); this.stream(p); }
+  pour(p) { this.mode = 'pour'; const q = this.pickAny(p); this.depth = q ? this.app.camera.depth(q.p) : this.app.camera.depth(this.app.camera.now.target); this.stream(p); }
   // Follows the pointer at the depth where the stream started, so that crossing an edge does not make it jump.
   stream(p) {
     const c = this.app.camera, at = this.atDepth(p, this.depth), r = S.pourSize; let pos, dir;
@@ -172,7 +186,7 @@ export class Tools {
     this.app.send({ type: 'pour', on: true, pos, dir, r, speed: S.pourSpeed });
   }
   ball(p) {
-    const c = this.app.camera, d = this.ray(p), q = this.pick(p), eye = c.eye, start = add(eye, scale(d, Math.min(0.35 + S.ballSize, c.now.dist * 0.3)));
+    const c = this.app.camera, d = this.ray(p), q = this.pickAny(p), eye = c.eye, start = add(eye, scale(d, Math.min(0.35 + S.ballSize, c.now.dist * 0.3)));
     // aim up a little, so that gravity brings the ball onto the spot that was clicked
     const to = q ? q.p : add(eye, scale(d, c.now.dist)), t = Math.hypot(...sub(to, start)) / S.ballSpeed, v = scale(normalize(sub(to, start)), S.ballSpeed);
     v[1] += Math.min(0.5 * S.gravity * t, S.ballSpeed * 0.7);
@@ -204,6 +218,7 @@ export class Tools {
       }
       if (p && (!this.mode || this.mode === 'seal')) dash(() => { g.beginPath(); g.arc(...p, Math.max(5, this.span(S.sealSize, this.pick(p))), 0, TAU); });
     }
+    if (p && this.mode === 'push') { const r = 9 + 26 * Math.sqrt(S.pushForce / 600); g.fillStyle = 'rgba(255,255,255,.16)'; g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1.5; g.beginPath(); g.arc(...p, r, 0, TAU); g.fill(); g.stroke(); }
     if (p && this.mode === 'blow') { const r = 16 + ((now / 14) % 26); g.strokeStyle = `rgba(255,255,255,${0.7 * (1 - (r - 16) / 26)})`; g.lineWidth = 1.5; g.beginPath(); g.arc(...p, r, 0, TAU); g.stroke(); }
     if (p && this.mode === 'pour') { g.strokeStyle = 'rgba(150,215,235,.85)'; g.lineWidth = 1.5; for (let i = 0; i < 2; i++) { const k = ((now / 700) + i * 0.5) % 1; g.globalAlpha = 1 - k; g.beginPath(); g.ellipse(p[0], p[1], 6 + k * 18, 3 + k * 8, 0, 0, TAU); g.stroke(); } g.globalAlpha = 1; }
     if (S.tool === 'pin') {

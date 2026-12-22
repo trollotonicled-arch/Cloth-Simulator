@@ -3,24 +3,27 @@ import { Renderer } from './render/renderer.js';
 import { createHost } from './sim/host.js';
 import { sceneById } from './sim/scenes.js';
 import { fabricById } from './fabrics.js';
-import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, LIQUID_KEYS, LIQUIDS, TOOLS, touch, applyScene, pickFabric, applyFabric, applyEnv, applyCondition, applyLiquid, randomise, buildLook, params, restore, saveState, loadState, encode, decode } from './ui/settings.js';
+import { S, PHYS_KEYS, LOOK_KEYS, LIGHT_KEYS, LIQUID_KEYS, BODY_KEYS, BODY_LOOK_KEYS, LIQUIDS, TOOLS, touch, hasPerson, sceneTools, applyClimate, applyScene, pickFabric, applyFabric, applyEnv, applyCondition, applyLiquid, randomise, buildLook, params, restore, saveState, loadState, encode, decode } from './ui/settings.js';
 import { Panel, h } from './ui/panel.js';
 import { OrbitCamera } from './ui/camera.js';
 import { Tools } from './ui/tools.js';
 import { ICONS } from './ui/icons.js';
+import { Monitor } from './ui/monitor.js';
+import { BodyData } from './body/data.js';
 import { clamp } from './math.js';
 
 const $ = (id) => document.getElementById(id);
 const app = $('app'), stage = $('stage'), canvas = $('view');
 const phone = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
-const PHYS = new Set(PHYS_KEYS), LOOK = new Set([...LOOK_KEYS, 'printWhole']), LIGHT = new Set(LIGHT_KEYS), LIQUID = new Set(LIQUID_KEYS);
+const PHYS = new Set(PHYS_KEYS), LOOK = new Set([...LOOK_KEYS, 'printWhole']), LIGHT = new Set(LIGHT_KEYS), LIQUID = new Set(LIQUID_KEYS), BODY = new Set(BODY_KEYS), BODYLOOK = new Set(BODY_LOOK_KEYS);
 
 const camera = new OrbitCamera();
-let renderer, panel, tools, host;
+let renderer, panel, tools, host, monitor;
 let mesh = { P: null, tri: null, nt: 0, pins: [] }, current = null, spare = null, spareWater = null;       // `current` is on screen, `spare` goes back to the solver
 let busy = false, loading = true, force = false, acc = 0, dirty = true, paramsDirty = true, lookDirty = true, lightDirty = true, liquidDirty = true;
 let stats = null, simMs = 0, undoCount = 0;
 const auto = { dry: phone ? 80 : 128, wet: phone ? 80 : 128 }, probed = {};      // mesh resolution picked for this processor, with and without water
+let person = null, spareBody = null, bodyAssets = null, bodySent = {}, bodyLookDirty = true, part = null;      // the person on screen, their buffer on its way back, and the loaded model
 let photo = false, photoDone = 0, uploaded = null, saveSoon = 0;
 
 // ------------------------------------------------------------------ solver
@@ -56,6 +59,7 @@ function receive(m) {
       renderer.setFrame(f.subarray(0, n), f.subarray(n, n * 2), f.subarray(n * 2, n * 3), m.nv, m.box, m.spacing);
       mesh.P = f; renderer.moveSolids(m.tr);
       if (m.water) { renderer.setWater(m.water); spareWater = m.water.buf; }
+      if (m.body !== undefined) { spareBody = person?.buf || null; person = m.body; renderer.body.setFrame(person); if (person) { monitor.feed(person); bodyEvents(person); } }
       if (current) spare = current;
       current = m.buf;
       if (m.stats.steps) simMs += (m.stats.ms / m.stats.steps - simMs) * 0.1;
@@ -65,7 +69,7 @@ function receive(m) {
     }
     case 'loaded':
       // On the first load, lower the mesh resolution if this processor cannot keep up.
-      if (S.res === 'auto' && !probed[kind()]) {
+      if (S.res === 'auto' && m.nv && !probed[kind()]) {
         const k = kind(), wet = k === 'wet'; probed[k] = true;
         const fit = Math.round((m.res * Math.sqrt(clamp((wet ? 13 : 8.5) / m.ms, 0.12, 1.6))) / 8) * 8, want = clamp(fit, wet ? 72 : 56, phone ? 104 : wet ? 128 : 144);
         if (!probed[wet ? 'dry' : 'wet']) auto[wet ? 'dry' : 'wet'] = Math.min(auto.dry, want + (wet ? 24 : 0));
@@ -82,15 +86,52 @@ const send = (m, t) => { host(m, t); if (m.type !== 'params') force = true; wake
 const wake = () => { dirty = true; };
 
 const kind = () => (sceneById(S.scene).wet ? 'wet' : 'dry');
-const titleOf = () => { const c = sceneById(S.scene), f = fabricById(S.fabric).name.toLowerCase(), l = LIQUIDS.find((x) => x.id === S.liquid).name.toLowerCase(); return `${c.name}, ${!c.wet ? f : c.dry ? l : `${f} and ${l}`}`; };
+
+// ------------------------------------------------------------------ person
+const asset = (name) => fetch(globalThis.CLOTH_ASSETS?.[name] || new URL(`../assets/${name}`, import.meta.url)).then((r) => { if (!r.ok) throw new Error(`${name}: ${r.status}`); return r; });
+// The body model is large, so it is fetched with the first scene that needs it.
+let bodyWait = null;
+function loadBody() {
+  return (bodyWait ||= (async () => {
+    const picture = async (n) => createImageBitmap(await (await asset(`body-${n}.webp`)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const [bin, skin_m, dark_m, skin_f, dark_f, hair] = await Promise.all([asset('body.bin').then((r) => r.arrayBuffer()), ...['skin-m', 'dark-m', 'skin-f', 'dark-f', 'hair'].map(picture)]);
+    bodyAssets = { data: await BodyData.open(new Uint8Array(bin)), images: { skin_m, dark_m, skin_f, dark_f, hair } }; renderer.body.load(bodyAssets.data, bodyAssets.images);
+  })().catch((e) => { bodyWait = null; throw e; }));
+}
+const LIGHT_LEVEL = { night: 0.12, void: 0.2, window: 0.5, gallery: 0.55, studio: 0.6, sunset: 0.75, overcast: 0.95, day: 1.1 };
+const bodyParams = () => ({ sex: S.bodySex, activity: S.activity, pace: S.bodyPace, tone: S.tone, soft: S.softness, airTemp: S.airTemp, humidity: S.humidity, altitude: S.altitude, bodyClock: S.bodyClock, follow: S.followEyes, frozen: S.section !== 'none', light: (LIGHT_LEVEL[S.env] ?? 0.6) * S.ambient });
+const bodyLook = () => ({ tone: S.skinTone, hair: S.hairColor, iris: S.eyeColor, cloth: S.wearColor, peel: S.peel, xray: +S.xray, gain: S.xrayGain, section: S.section, cut: S.cut, classes: [S.showBones, S.showOrgans, S.showMuscles, S.showVessels, S.showOrgans].map(Number) });
+let bodyWas = {};
+function bodyEvents(b) {
+  if (b.holding !== bodyWas.holding || b.limp !== bodyWas.limp) panel.live(b); bodyWas = { holding: b.holding, limp: b.limp };
+  for (const e of b.events) { if (e === 'breath') hint('The urge to breathe won.', 3200); if (e === 'tired') hint('The muscles are tired. The body rests until it has recovered.', 4200); }
+}
+function showPart(i) {
+  part = i; renderer.body.picked = i ?? -1; const p = i == null || i < 0 ? null : renderer.body.parts[i], box = $('part'); box.hidden = !p && i !== -2; renderer.samples = 0; wake(); if (box.hidden) return;
+  $('partname').textContent = p ? p.label : 'Skin'; $('parttext').textContent = p ? p.text : 'The largest organ, almost two square metres. It keeps water in and germs out, feels touch and pain, and sheds heat through its vessels and about three million sweat glands.';
+}
+function inspect(p) {
+  if (!renderer.body.on) return; const d = tools.ray(p);
+  if (S.section !== 'none') { const i = renderer.body.pickSlice(camera.eye, d); showPart(i >= 0 ? i : null); return; }
+  const i = renderer.body.pick(p[0] / tools.w, 1 - p[1] / tools.h); showPart(i >= 0 ? i : S.peel < 1 && tools.pickBody(p) ? -2 : null); if (S.peel < 0.05) hint('Move the Layers slider to look beneath the skin.', 3200);
+}
+
+const titleOf = () => { const c = sceneById(S.scene); if (c.person && c.dry) return c.name; const f = fabricById(S.fabric).name.toLowerCase(), l = LIQUIDS.find((x) => x.id === S.liquid).name.toLowerCase(); return `${c.name}, ${!c.wet ? f : c.dry ? l : `${f} and ${l}`}`; };
 function startScene(snap) {
-  const c = sceneById(S.scene);
+  const c = sceneById(S.scene), token = ++starting;
   loading = true; mesh.pins = []; stats = null; renderer.samples = 0;
   if (snap !== undefined) camera.set(c.cam, snap);
-  paramsDirty = false;
-  host({ type: 'load', scene: c.id, res: S.res === 'auto' ? auto[kind()] : S.res, detail: +S.waterDetail || 1, params: params(), warm: 6 });
+  paramsDirty = false; showPart(null); monitor.clear(); monitor.root.hidden = !c.person || !S.monitor;
   $('subtitle').textContent = titleOf();
+  const load = () => host({ type: 'load', scene: c.id, res: S.res === 'auto' ? auto[kind()] : S.res, detail: +S.waterDetail || 1, params: params(), body: c.person ? bodyParams() : undefined, warm: 6 });
+  if (!c.person) { load(); return; }
+  if (!bodyAssets) { $('loadtext').textContent = 'Preparing the body'; $('loading').classList.remove('done'); }
+  loadBody().then(() => {
+    if (token !== starting) return; if (!bodySent[S.bodySex]) { bodySent[S.bodySex] = true; host({ type: 'bodyData', d: bodyAssets.data.forSolver(S.bodySex) }); }
+    renderer.body.setPerson(S.bodySex); bodyLookDirty = true; load();
+  }).catch((e) => { console.info(e); if (token !== starting) return; applyScene('veil'); changedAll(); startScene(false); hint('The body model could not be loaded, so here is a cloth scene. Check the connection and try again.', 7000); });
 }
+let starting = 0;
 
 // ---------------------------------------------------------------- settings
 function changed(k) {
@@ -98,6 +139,10 @@ function changed(k) {
   if (LOOK.has(k)) lookDirty = true;
   if (LIGHT.has(k)) lightDirty = true;
   if (LIQUID.has(k)) liquidDirty = lookDirty = true;
+  if (BODY.has(k) || k === 'env' || k === 'ambient' || k === 'section') paramsDirty = true;
+  if (BODYLOOK.has(k)) { bodyLookDirty = true; if (part !== null) showPart(null); }
+  if (k === 'bodySex' && hasPerson()) startScene();
+  if (k === 'monitor') monitor.root.hidden = !hasPerson() || !S.monitor;
   if (k === 'res' || k === 'waterDetail') startScene();
   if (k === 'waterLevel') { clearTimeout(refillT); refillT = setTimeout(startScene, 260); }
   if (k === 'quality') { scaler.reset(); applyQuality(); }
@@ -108,7 +153,7 @@ function changed(k) {
   renderer.samples = 0; persist(); wake();
 }
 let refillT = 0;
-function changedAll() { paramsDirty = lookDirty = lightDirty = liquidDirty = true; renderer.samples = 0; applyQuality(); legend(); panel.sync(); setTool(S.tool, true); persist(); wake(); $('stats').hidden = !S.stats; $('subtitle').textContent = titleOf(); }
+function changedAll() { paramsDirty = lookDirty = lightDirty = liquidDirty = bodyLookDirty = true; monitor.root.hidden = !hasPerson() || !S.monitor; renderer.samples = 0; applyQuality(); legend(); panel.sync(); setTool(S.tool, true); persist(); wake(); $('stats').hidden = !S.stats; $('subtitle').textContent = titleOf(); }
 let persistT = 0;
 const persist = () => { clearTimeout(persistT); persistT = setTimeout(saveState, 400); };
 
@@ -117,7 +162,7 @@ function legend() { $('legend').hidden = S.view !== '1'; $('legendmax').textCont
 let hintT = 0;
 function hint(text, ms = 5200) { const p = $('hint'); p.replaceChildren(h('span', { text })); p.classList.add('on'); clearTimeout(hintT); hintT = setTimeout(() => p.classList.remove('on'), ms); }
 
-function setTool(id, quiet) { S.tool = TOOLS.some((t) => t.id === id) ? id : 'grab'; stage.dataset.tool = S.tool; tools.cancel(); panel.sync(); persist(); wake(); if (!quiet) hint(TOOLS.find((t) => t.id === S.tool).hint); }
+function setTool(id, quiet) { S.tool = sceneTools().some((t) => t.id === id) ? id : 'grab'; stage.dataset.tool = S.tool; tools.cancel(); panel.sync(); persist(); wake(); if (!quiet) hint(TOOLS.find((t) => t.id === S.tool).hint); }
 
 const SPEEDS = [1, 0.5, 0.25, 0.1];
 let playBtn, undoBtn, speedBtn, recBtn;
@@ -237,9 +282,9 @@ function resize() {
 
 // --------------------------------------------------------------- main loop
 function tick(steps) {
-  if (paramsDirty) { paramsDirty = false; host({ type: 'params', params: params() }); }
-  const buf = spare, wbuf = spareWater; spare = spareWater = null; busy = true;
-  host({ type: 'tick', steps, dt: S.speed / 60, buf, wbuf, force: force || steps === 0 }, [buf, wbuf].filter(Boolean));
+  if (paramsDirty) { paramsDirty = false; host({ type: 'params', params: params(), body: hasPerson() ? bodyParams() : undefined }); }
+  const buf = spare, wbuf = spareWater, bbuf = spareBody; spare = spareWater = spareBody = null; busy = true;
+  host({ type: 'tick', steps, dt: S.speed / 60, buf, wbuf, bbuf, viewer: person ? camera.eye : undefined, force: force || steps === 0 }, [buf, wbuf, bbuf].filter(Boolean));
 }
 
 let last = 0, avgMs = 16.7, fps = 60, statT = 0;
@@ -263,6 +308,9 @@ function loop(now) {
   if (lookDirty) { lookDirty = false; renderer.setFabric(buildLook()); dirty = true; }
   if (liquidDirty) { liquidDirty = false; renderer.setLiquid(Object.fromEntries(LIQUID_KEYS.map((k) => [k, S[k]]))); dirty = true; }
   if (photo && renderer.samples < +S.photoSamples) dirty = true;
+  if (bodyLookDirty) { bodyLookDirty = false; Object.assign(renderer.body.look, bodyLook()); renderer.samples = 0; dirty = true; }
+  if (S.xray === '2') { const p = tools.hover || (renderer.body.lens[2] ? null : [tools.w / 2, tools.h * 0.42]); if (p) renderer.body.lens = [p[0] / tools.w, 1 - p[1] / tools.h, S.lensSize]; }
+  if (person && !photo) monitor.draw(Math.min(devicePixelRatio || 1, 2));
 
   if (dirty && current) {
     dirty = false;
@@ -286,7 +334,7 @@ function loop(now) {
 
 // -------------------------------------------------------------------- keys
 const KEYS = [...TOOLS.map((t) => [t.key.toLowerCase(), () => setTool(t.id), t.name]), [' ', actions.pause, 'Pause'], ['.', actions.step, 'Step'], ['z', actions.undo, 'Undo'], ['r', actions.reset, 'Restart'], ['s', actions.speed, 'Speed'],
-  ['f', () => (photo ? leavePhoto() : enterPhoto()), 'Photo mode'], ['i', actions.save, 'Save image'], ['v', actions.record, 'Record'], ['m', actions.view, 'Next view'], ['n', actions.random, 'Random look'], ['0', actions.home, 'Reset view'], ['u', actions.panel, 'Settings'], ['?', actions.help, 'Controls'],
+  ['f', () => (photo ? leavePhoto() : enterPhoto()), 'Photo mode'], ['i', actions.save, 'Save image'], ['v', actions.record, 'Record'], ['m', actions.view, 'Next view'], ['n', actions.random, 'Random look'], ['o', () => { S.peel = S.peel > 3.95 ? 0 : Math.floor(S.peel + 1.01); changed('peel'); panel.sync(); }, 'Next layer'], ['0', actions.home, 'Reset view'], ['u', actions.panel, 'Settings'], ['?', actions.help, 'Controls'],
   ['[', () => size(1 / 1.15), 'Smaller tool'], [']', () => size(1.15), 'Larger tool']];
 function size(f) { const t = TOOLS.find((x) => x.id === S.tool), c = t.items.find((x) => x.t === 'slider'); if (c) { S[c.k] = clamp(S[c.k] * f, c.min, c.max); panel.sync(); wake(); } }
 function onKey(e) {
@@ -307,12 +355,15 @@ function start() {
   catch (e) { console.error(e); const l = $('loading'); l.classList.add('failed'); $('loadtext').textContent = `${e.message} Try a current version of Chrome, Edge, Firefox or Safari with hardware acceleration turned on.`; return; }
   if (!loadState()) { applyScene('veil'); S.tool = 'knife'; }
   if (software()) scaler.tier = 2; else if (phone) scaler.tier = 1;
+  if (phone || innerWidth <= 820) $('monitor').classList.add('folded');
   if (innerWidth <= 820 || (phone && innerHeight <= 520)) app.classList.add('nopanel');
-  tools = new Tools(stage, $('overlay'), { camera, send, mesh: () => mesh, wake, locked: () => photo });
+  tools = new Tools(stage, $('overlay'), { camera, send, mesh: () => mesh, wake, locked: () => photo, inspect,
+    body: () => (person && renderer.body.on && renderer.body.g && S.section === 'none' ? { P: (person.view ||= new Float32Array(person.buf)), tri: renderer.body.g.tri } : null) });
+  monitor = new Monitor($('monitor')); monitor.wake = wake; $('partclose').onclick = () => showPart(null);
   panel = new Panel($('panel'), $('tools'), {
     change: changed, action: (n, a) => actions[n](a), image: useImage,
     scene(id) { applyScene(id); changedAll(); startScene(false); if (innerWidth > 820) hint(TOOLS.find((t) => t.id === S.tool).hint, 3800); },
-    fabric(id) { pickFabric(id); changedAll(); }, env(id) { applyEnv(id); changedAll(); }, condition(c) { applyCondition(c); changedAll(); }, liquid(id) { applyLiquid(id); changedAll(); },
+    fabric(id) { pickFabric(id); changedAll(); }, env(id) { applyEnv(id); changedAll(); }, condition(c) { applyCondition(c); changedAll(); }, climate(c) { applyClimate(c); changedAll(); }, deed(id) { send({ type: 'body', do: id }); }, liquid(id) { applyLiquid(id); changedAll(); },
     preset(d) { restore(d); changedAll(); startScene(false); },
   });
   buildTransport();
@@ -327,7 +378,7 @@ function start() {
   addEventListener('drop', (e) => { e.preventDefault(); const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/')); if (f) useImage(f); });
   document.addEventListener('visibilitychange', () => { last = performance.now(); acc = 0; });
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); renderer.lost = true; });
-  canvas.addEventListener('webglcontextrestored', () => { setup(); if (uploaded) renderer.setPrintImage(uploaded); vw = 0; current = spare = spareWater = null; changedAll(); startScene(); });
+  canvas.addEventListener('webglcontextrestored', () => { setup(); if (uploaded) renderer.setPrintImage(uploaded); if (bodyAssets) renderer.body.load(bodyAssets.data, bodyAssets.images); vw = 0; current = spare = spareWater = spareBody = person = null; changedAll(); startScene(); });
   resize();
   host = connect(receive); host({ type: 'init' });
   requestAnimationFrame((t) => { last = t; loop(t); });

@@ -68,7 +68,7 @@ out vec4 frag;
 // Light through skin: where the body itself is the blocker, the shadow map tells how much tissue lies in between.
 vec3 through(vec3 p, vec3 n, float noise, float dark) {
   vec3 q = (uKeyMat * vec4(p, 1.0)).xyz * 0.5 + 0.5; if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, vec2(1.0)))) return vec3(1.0);
-  float w = 0.0022 / uSceneR, z = 0.0; for (int i = 0; i < 8; i++) z += max(0.0, q.z - texture(uKeyDepth, q.xy + vogel(i, 8, noise * 6.2832) * w).r); float th = max(z / 8.0 * 2.0 * uSceneR - 0.0035, 0.0);
+  float w = 0.0030 / uSceneR, z = 0.0; for (int i = 0; i < 12; i++) z += max(0.0, q.z - texture(uKeyDepth, q.xy + vogel(i, 12, uPhoto == 1 ? noise * 6.2832 : 0.7) * w).r); float th = max(z / 12.0 * 2.0 * uSceneR - 0.0035, 0.0);
   return exp(-vec3(th) / (vec3(0.0075, 0.0026, 0.0017) * (1.0 - 0.45 * dark)));
 }
 vec4 bumps(vec3 p) { vec3 i = floor(p), f = p - i; float b = 9.0; vec3 v = vec3(0.0); float id = 0.0; for (int k = 0; k < 8; k++) { vec3 o = vec3(k & 1, (k >> 1) & 1, k >> 2) + step(0.5, f) - 1.0, h = vec3(hash13(i + o), hash13(i + o + 19.1), hash13(i + o + 47.7)), q = o + 0.2 + 0.6 * h - f; float d = dot(q, q); if (d < b) { b = d; v = q; id = h.x; } } return vec4(v, id); }
@@ -121,13 +121,13 @@ void main() {
     vec3 m = normalize(G - t * rib * 0.16 - cross(G, t) * (loop * 0.10 + seam * 0.2)); alb = mix(alb, c, cloth); n = normalize(mix(n, m, cloth)); rough = mix(rough, 0.82, cloth); wet *= 1.0 - cloth; oil *= 1.0 - cloth; sheen = cloth;
   } else alb *= 1.0 - 0.38 * smoothstep(-0.006, 0.0, hem);
 
-  float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : ign(gl_FragCoord.xy), nv = max(dot(n, V), 1e-3), a = rough * rough, live = 1.0 - cloth;
+  float noise = uPhoto == 1 ? fract(ign(gl_FragCoord.xy) + uSeed * 0.61803399) : 0.16 * ign(gl_FragCoord.xy), nv = max(dot(n, V), 1e-3), a = rough * rough, live = 1.0 - cloth;
   vec3 R = reflect(-V, n), dif = vec3(0.0), spc = vec3(0.0), soft = normalize(mix(n, G, 0.7));
   vec3 wrap = vec3(0.30, 0.11, 0.05) * live * (1.0 - 0.45 * uTone);            // light travels furthest through skin when it is red
   {
     vec3 L = uKeyDir; float ng = dot(G, L), nl = dot(n, L); vec3 ns = vec3(dot(soft, L), mix(dot(soft, L), nl, 0.6), nl), d = max((ns + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0);
     vec3 E = uKeyCol * caustic(vPos); float s = ng > 0.0 ? keyShadow(vPos + G * (0.0035 + 0.007 * (1.0 - ng)), G, noise) : 0.0; vec3 tr = live > 0.5 ? through(vPos, G, noise, uTone) : vec3(0.0);
-    dif += E * (d * max(vec3(s), tr * live) + tr * live * 0.13 * smoothstep(0.35, -0.45, ng));                      // ears, nostrils and fingers glow when lit from behind
+    dif += E * (d * mix(vec3(s), max(vec3(s), tr), 0.55 * live) + tr * live * 0.13 * smoothstep(0.35, -0.45, ng));                      // ears, nostrils and fingers glow when lit from behind
     if (nl > 0.0 && ng > 0.0) {
       vec3 H = normalize(L + V); float nh = dot(n, H), vh = max(dot(V, H), 0.0), ka = max(a, uKeyTan * 0.35), kb = max(ka * 0.45, 0.012); vec3 K = E * s * nl * PI;
       spc += K * F_schlick(f0, vh) * (mix(D_ggx(nh, ka) * V_smith(nv, nl, ka), D_ggx(nh, kb) * V_smith(nv, nl, kb), 0.10 + 0.4 * oil) * (live + 0.35 * cloth)) * (1.0 + wet * 0.8);
@@ -138,7 +138,7 @@ void main() {
   for (int i = 0; i < DOME; i++) {
     vec3 L = uDomeDir[i]; float g = dot(G, L), nl = dot(n, L), nsl = dot(soft, L), wR = pow(max(dot(R, L), 0.0), 4.0) + 0.01, vis = g > -0.3 ? domeShadow(i, vPos + G * (0.007 + 0.009 * (1.0 - abs(g))), G, noise) : 0.0;
     vec3 p = max((vec3(nsl, mix(nsl, nl, 0.6), nl) + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0) * smoothstep(-0.3, 0.02, g);
-    dif += (uDomeCol[i].rgb * pow(vec3(vis), mix(vec3(1.0), vec3(0.75, 0.97, 1.04), live)) + uAvgIrr * mix(vec3(0.18), alb * vec3(0.9, 0.6, 0.5) + 0.06, live) * (1.0 - vis) * uDomeCol[i].w) * p; so += wR * vis; sw += wR;
+    dif += (uDomeCol[i].rgb * pow(vec3(vis), mix(vec3(1.0), vec3(0.86, 0.98, 1.03), live)) + uAvgIrr * mix(vec3(0.18), alb * vec3(0.72, 0.56, 0.50) + 0.06, live) * (1.0 - vis) * uDomeCol[i].w) * p; so += wR * vis; sw += wR;
   }
   float occ = sat(so / sw * 1.05); vec2 ab = envBRDF(rough, nv), ac = envBRDF(rough * 0.62, nv);
   spc += occ * mix(envSpec(R, rough) * (f0 * ab.x + ab.y), envSpec(R, rough * 0.62) * (f0 * ac.x + ac.y), 0.10 + 0.35 * oil) * (1.0 + wet * 0.5) * (1.0 - 0.35 * cloth);
@@ -255,8 +255,8 @@ void main() {
 
 // ---------------------------------------------------------- cross-section --
 export const SLICE_VS = `
-uniform mat4 uViewProj; uniform vec3 uO, uU, uW; out vec3 vPos;
-void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1); vPos = uO + uU * q.x + uW * q.y; gl_Position = uViewProj * vec4(vPos, 1.0); }`;
+uniform mat4 uViewProj; uniform vec3 uO, uU, uW; uniform vec4 uRow[3]; out vec3 vPos;
+void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1); vPos = uO + uU * q.x + uW * q.y; vec4 p = vec4(vPos, 1.0); gl_Position = uViewProj * vec4(dot(uRow[0], p), dot(uRow[1], p), dot(uRow[2], p), 1.0); }`;
 export const SLICE_FS = COMMON + `
 precision highp sampler3D;
 in vec3 vPos; uniform sampler3D uId, uDepthV, uTissue; uniform vec3 uLo, uSize, uN; uniform vec4 uPartCol[PARTS]; uniform vec3 uKeyCol, uAvgIrr; uniform float uTone; out vec4 frag;

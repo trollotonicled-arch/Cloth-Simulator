@@ -6,7 +6,7 @@ import { Motion } from './motion.js';
 import { Skin } from './skin.js';
 import { qmul, qinv, qaxis, qrot, qlog, vadd, vsub, vmul, vdot, vlen, vunit, vcross, clamp, smooth } from './quat.js';
 
-export const BODY_DEFAULTS = { activity: 'stand', pace: 9, tone: 1, soft: 1, airTemp: 25, humidity: 45, altitude: 0, bodyClock: 10, follow: true };
+export const BODY_DEFAULTS = { activity: 'stand', pace: 9, tone: 1, soft: 1, airTemp: 25, humidity: 45, altitude: 0, bodyClock: 10, follow: true, frozen: false };
 const D = Math.PI / 180;
 
 export class Human {
@@ -18,7 +18,7 @@ export class Human {
     this.state = 'up'; this.down = 0; this.still = 0; this.tone = 1; this.assist = 1; this.shake = this.rig.joints.map(() => [0, 0, 0]); this.press = null; this.grab = null; this.fold = null; this.events = [];
     const m = this.motion; m.origin = (o.at || [0, 0]).slice(); m.surface = o.surface || 0; m.yaw = m.wantYaw = o.yaw || 0; const r = qrot(qaxis([0, 1, 0], m.yaw), [1, 0, 0]); for (const s of ['L', 'R']) { const k = (s === 'L' ? 1 : -1) * m.stance; m.feet[s].p = [m.origin[0] + r[0] * k, 0, m.origin[1] + r[2] * k]; m.feet[s].yaw = m.yaw; }
     this.setActivity(o.activity || 'stand'); m.update(1 / 60, null); this.doll.target = m.targets.map((t) => t.slice()); this.doll.lastTarget = m.targets.map((t) => t.slice()); this.doll.place(m.root.x, m.root.q);
-    this.frozen = !!o.frozen; if (this.frozen) { this.doll.target = m.targets.map(() => [0, 0, 0, 1]); this.doll.place(d.head[0], [0, 0, 0, 1]); }      // the pose of the voxel model
+    this.frozen = false; if (o.frozen) this.freeze(true);
     this.collide(o.colliders || []); this.refresh(0);
   }
 
@@ -27,7 +27,16 @@ export class Human {
 
   setParams(p) {
     const was = this.p; this.p = { ...was, ...p }; const e = this.phys.env; e.airTemp = this.p.airTemp; e.humidity = this.p.humidity; e.altitude = this.p.altitude; e.clock = this.p.bodyClock; if (p.light !== undefined) e.light = p.light; if (p.wind !== undefined) e.wind = Math.max(0.1, p.wind); if (p.gravity !== undefined) this.doll.gravity = p.gravity; if (p.floor !== undefined) this.doll.floor = this.skin.floor = p.floor;
-    this.motion.pace = this.p.pace; if (this.p.activity !== was.activity) this.setActivity(this.p.activity);
+    this.motion.pace = this.p.pace; if (this.doll.x && p.frozen !== undefined && !!p.frozen !== this.frozen && this.M) this.freeze(!!p.frozen); if (this.p.activity !== was.activity) this.setActivity(this.p.activity);
+  }
+  // Holds the pose of the voxel model, standing or on the back, so that a cross-section lines up with it.
+  freeze(on) {
+    if (on === this.frozen) return; this.frozen = on; const m = this.motion, { doll, d } = this; this.release();
+    if (on) {
+      const H = d.head[0], yaw = qaxis([0, 1, 0], m.yaw), flat = this.state === 'down' || m.activity === 'lie'; let back = 0; for (let i = 2; i < d.pos.length; i += 3) back = Math.min(back, d.pos[i]);
+      const at = flat ? [m.origin[0], m.surface + H[2] - back, m.origin[1]] : vadd([m.origin[0], m.surface, m.origin[1]], qrot(yaw, H)); doll.target = m.targets.map(() => [0, 0, 0, 1]); doll.place(at, flat ? qmul(yaw, qaxis([1, 0, 0], -Math.PI / 2)) : yaw);
+    } else { this.limp = false; this.state = 'up'; this.reflex = null; if (m.activity === 'rise') m.activity = m.after || 'stand'; m.follow = null; m.update(1 / 60, null); doll.target = m.targets.map((t) => t.slice()); doll.lastTarget = m.targets.map((t) => t.slice()); doll.place(m.root.x, m.root.q); }
+    this.skin.fresh = true; this.refresh(0);
   }
   setActivity(a) {
     const m = this.motion; this.want = a; if (a === 'sleep' || a === 'lie') { m.after = a === 'sleep' ? 'lie' : a; } else m.after = a; this.phys.asleep = a === 'sleep' ? 1 : 0;
